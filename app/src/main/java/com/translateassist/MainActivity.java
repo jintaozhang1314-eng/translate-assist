@@ -27,11 +27,11 @@ public final class MainActivity extends Activity {
             return insets;
         });
         TextView title = text("翻译 + AI 沟通助手", 26); layout.addView(title);
-        layout.addView(text("先配置密钥和权限，再开启悬浮球。切换到 Upwork 或浏览器后，点「译」读取当前屏幕。", 16));
-        layout.addView(text("隐私提示：无障碍服务可读取其他应用的可见文字。只有点击悬浮球才发送至 DeepSeek，可能产生 API 费用。请避开敏感页面；建议回复需人工确认，不会自动发送。", 15));
+        layout.addView(text("先配置密钥和权限，再开启悬浮球。切换到 Upwork 或浏览器后，单击「译」显示英中对照，长按生成建议回复；移动手指可拖动。", 16));
+        layout.addView(text("隐私提示：无障碍服务可读取其他应用的可见文字。只有单击或长按悬浮球才发送至 DeepSeek，可能产生 API 费用。请避开敏感页面；建议回复需人工确认，不会自动发送。", 15));
         status = text("", 16); layout.addView(status);
         button(layout, "1. 开启无障碍服务", () -> new AlertDialog.Builder(this).setTitle("允许读取屏幕文字？")
-                .setMessage("请在系统页面找到「翻译助手屏幕文字读取」并开启。它在本机读取可见文字，只有点悬浮球时才发给 DeepSeek。可随时在系统设置关闭。Android 13+ 侧载时可能需要在应用信息菜单允许受限设置。")
+                .setMessage("请在系统页面找到「翻译助手屏幕文字读取」并开启。它在本机读取可见文字，只有单击或长按悬浮球时才发给 DeepSeek。可随时在系统设置关闭。Android 13+ 侧载时可能需要在应用信息菜单允许受限设置。")
                 .setPositiveButton("前往设置", (d,w) -> open(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))).setNegativeButton("取消", null).show());
         button(layout, "2. 允许显示悬浮窗", () -> open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
         layout.addView(text("设置 · DeepSeek API Key", 20));

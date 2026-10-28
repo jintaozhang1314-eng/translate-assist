@@ -37,6 +37,17 @@ public class DeepSeekClientTest {
         JSONObject sent=new JSONObject(c.sent.toString("UTF-8")); assertTrue(sent.getJSONArray("messages").getJSONObject(1).getString("content").contains("How much?"));
         assertTrue(c.disconnected);
     }
+    @Test public void translatesScreenUsingPairedSchemaWithoutGeneratingReply() throws Exception {
+        FakeConnection c=new FakeConnection();
+        JSONObject response=new JSONObject(new String(c.response,"UTF-8"));
+        response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").put("content","{\"segments\":[{\"id\":0,\"zh\":\"您好\"}]}");
+        c.response=response.toString().getBytes("UTF-8");
+        ScreenTranslation result=new DeepSeekClient(url -> c).translateScreen("Hello","test");
+        assertEquals("Hello\n您好",result.copyText());
+        JSONObject sent=new JSONObject(c.sent.toString("UTF-8"));
+        assertEquals(DeepSeekClient.TRANSLATION_PROMPT,sent.getJSONArray("messages").getJSONObject(0).getString("content"));
+        assertFalse(sent.toString().contains("reply_en")); assertTrue(c.disconnected);
+    }
     private void statusError(int status, String expected) throws Exception {
         FakeConnection c=new FakeConnection(); c.status=status;
         try { new DeepSeekClient(url -> c).translate("screen","synthetic-test-key"); fail("Expected status error"); }
