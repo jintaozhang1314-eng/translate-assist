@@ -28,9 +28,11 @@
 - `testDebugUnitTest`：**19 passed，0 failed，0 skipped**。覆盖三段结果解析、缺字段/类型/长度错误、80 词边界、请求角色和固定模型、POST 鉴权、401/402/429/503、重定向拒绝、超时、过长响应、截断结果和连接释放。
 - `lintDebug`：通过，**0 errors，0 warnings**。
 - `apksigner verify`：通过，Debug APK 使用 v2 签名。
+- Android 35 软件模拟器：`adb install -r` 返回 `Success`；Activity 启动最终返回 `Status: ok`，系统记录 `MainActivity` 为 top-resumed，应用进程存在。
+- 最终 APK SHA-256：`b744ae1ccdf914fe540a542513822d1c64a4b84cbdf75b07e7ed2129179b41fc`。
 - 可复用云安装步骤已重复执行成功；未修改 `TASK.md`。
 
-以上不代表真实手机或 DeepSeek 端到端验收已经通过。HTTP 测试使用进程内伪连接，不需要真实密钥。云环境没有已连接的手机、真实 API 密钥或 Upwork 账户。无 KVM 的 Android 35 软件模拟器首次启动未就绪时，安装曾因模拟器系统服务未初始化失败；这不是 APK 安装成功记录。
+以上不代表真实手机或 DeepSeek 端到端验收已经通过。HTTP 测试使用进程内伪连接，不需要真实密钥。云环境没有已连接的手机、真实 API 密钥或 Upwork 账户。无 KVM 的 Android 35 软件模拟器首次启动时，安装曾因系统服务未初始化失败；完成启动后安装和 Activity 启动已成功。UiAutomator 界面抓取因模拟器连接超时/退出 137 未通过，因此权限交互、悬浮球及跨 App 读取仍未完成运行验收。所检查崩溃记录为模拟器蓝牙服务与 UiAutomator，未见本应用崩溃记录；这不能替代真实交互验收。
 
 ## 手机待验收
 
@@ -50,4 +52,4 @@
 
 ## 获取交付物
 
-源码在本仓库；本地 APK 路径见上文。Push 后可在 GitHub Actions 的 `Android debug` workflow 成功运行记录中下载 `translate-assist-debug` artifact。未创建 Release，也未上架；CI 是否完成以 GitHub 实际运行记录为准。
+源码在本仓库；本地 APK 路径见上文。Push 后可在 GitHub Actions 的 `Android debug` workflow 成功运行记录中下载 `translate-assist-debug` artifact。未创建 Release，也未上架；CI 是否完成以 GitHub 实际运行记录为准。本次环境调用 GitHub Actions API 返回 Forbidden，无法确认远端运行结果；本地构建结果如上。
