@@ -1,0 +1,1 @@
+<resources><string name="accessibility_description">读取当前应用可见文字供翻译。仅点击悬浮球时向 DeepSeek 发送文字；不会自动发送回复。请避免在含敏感信息的页面使用。</string><string name="permission_status">无障碍服务：%1$s\n悬浮窗：%2$s\n密钥：%3$s</string></resources>
