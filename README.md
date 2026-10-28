@@ -48,3 +48,7 @@ GitHub Actions 在 push / PR 时运行相同构建、单元测试与 Lint；成�
 - 取消会丢弃当前结果、尝试中断任务；已经发送到 API 的请求无法撤回，网络超时后释放连接。结果面板禁止系统截图，复制后文本进入系统剪贴板。
 
 验收结果及未验证项目见 [DELIVERY.md](DELIVERY.md)。
+
+## LocalFace 独立原型
+
+上传的本地视频换脸源码位于 [LocalFace/](LocalFace/README.md)，与翻译助手独立构建。GitHub Actions 中选择 **LocalFace APK**；成功后下载 **LocalFace-debug-APK**。该原型有无音轨、单人短视频及设备编码器兼容性等限制，详见其 README。
