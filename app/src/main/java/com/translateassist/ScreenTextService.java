@@ -35,28 +35,32 @@ public final class ScreenTextService extends AccessibilityService {
                 return java.util.Collections.emptyList();
             java.util.List<TextRegion> candidates=new java.util.ArrayList<>();
             collectNodes(root,candidates,new int[]{0},0);
+            candidates.sort(java.util.Comparator.comparingInt(r -> r.nodeId));
             android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
             getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(metrics);
             return TextRegion.select(candidates,metrics.widthPixels,metrics.heightPixels);
         } catch (IllegalStateException | SecurityException e) { return java.util.Collections.emptyList(); }
         finally { if (root!=null) root.recycle(); }
     }
-    private void collectNodes(AccessibilityNodeInfo node, java.util.List<TextRegion> result, int[] visited, int depth) {
-        if (depth>50 || visited[0]++>=1500 || node.isPassword()) return;
-        if (node.isVisibleToUser() && node.getText()!=null) {
-            String text=node.getText().toString().trim();
-            if (text.length()<=12000 && TextRegion.needsTranslation(text)) {
-                android.graphics.Rect bounds=new android.graphics.Rect();
-                node.getBoundsInScreen(bounds);
-                result.add(new TextRegion(text,bounds.left,bounds.top,bounds.right,bounds.bottom));
-            }
-        }
+    private boolean collectNodes(AccessibilityNodeInfo node, java.util.List<TextRegion> result, int[] visited, int depth) {
+        if (visited[0]>=1500) return false;
+        int nodeId=visited[0]++;
+        if (depth>50 || node.isPassword()) return false;
+        String text=node.isVisibleToUser() ? TextRegion.readableText(node.getText(),node.getContentDescription()) : "";
+        boolean hasTextDescendant=false;
         for (int i=0; i<node.getChildCount() && visited[0]<1500; i++) {
             AccessibilityNodeInfo child=node.getChild(i);
             if (child!=null) {
-                try { collectNodes(child,result,visited,depth+1); } finally { child.recycle(); }
+                try { hasTextDescendant |= collectNodes(child,result,visited,depth+1); }
+                finally { child.recycle(); }
             }
         }
+        if (text.length()<=12000 && TextRegion.needsTranslation(text)) {
+            android.graphics.Rect bounds=new android.graphics.Rect();
+            node.getBoundsInScreen(bounds);
+            result.add(new TextRegion(text,bounds.left,bounds.top,bounds.right,bounds.bottom,!hasTextDescendant,nodeId,visited[0]));
+        }
+        return !text.isEmpty() || hasTextDescendant;
     }
     private String readCurrentScreen() {
         AccessibilityNodeInfo root = null;

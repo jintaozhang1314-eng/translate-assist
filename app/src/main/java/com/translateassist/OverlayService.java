@@ -102,7 +102,7 @@ public final class OverlayService extends Service {
         }
         busy=true; ball.setText("…");
         if (replyMode) showMessage("正在生成建议回复…\n当前文字将发送至 DeepSeek。");
-        else { showClearControl(); taskMessage(false,"正在分批翻译最多 40 个英文节点…"); }
+        else { showClearControl(); taskMessage(false,"正在分批翻译最多 80 个英文节点…"); }
         int request = ++generation;
         pending = worker.submit(() -> {
             Translation result = null; ScreenTranslation screen = null; String error = null;
@@ -190,6 +190,20 @@ public final class OverlayService extends Service {
     private void showTranslation(ScreenTranslation result, java.util.List<TextRegion> regions) {
         // Every text node owns one small window. Never allocate a full-screen container.
         try {
+            int maxOverlap=1;
+            for (int i=0; i<regions.size(); i++) {
+                if (!result.translated.get(i)) continue;
+                int count=0;
+                for (int j=0; j<regions.size(); j++)
+                    if (result.translated.get(j) && regions.get(i).overlaps(regions.get(j))) count++;
+                maxOverlap=Math.max(maxOverlap,count);
+            }
+            float opacity=1f;
+            if (Build.VERSION.SDK_INT>=31) {
+                float limit=Math.min(0.8f,getSystemService(android.hardware.input.InputManager.class).getMaximumObscuringOpacityForTouch());
+                opacity=(float)(1-Math.pow(1-limit,1.0/maxOverlap));
+                opacity=Math.max(0f,opacity-0.0001f); // Stay below threshold after float rounding.
+            }
             for (int i=0; i<regions.size(); i++) {
                 if (!result.translated.get(i)) continue; // Missing translations leave actual English untouched.
                 TextRegion region=regions.get(i);
@@ -201,9 +215,8 @@ public final class OverlayService extends Service {
                 translated.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 WindowManager.LayoutParams p=screenParams(region.width(),region.height(),region.left,region.top);
                 p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_SECURE;
-                // On Android 12+, opaque untrusted windows block touch-through. Nonoverlapping
-                // node windows stay at/below the system opacity threshold to keep controls usable.
-                if (Build.VERSION.SDK_INT>=31) p.alpha=Math.min(0.8f,getSystemService(android.hardware.input.InputManager.class).getMaximumObscuringOpacityForTouch());
+                // Include overlapping sibling windows in Android 12+ combined obscuring opacity.
+                p.alpha=opacity;
                 windows.addView(translated,p); nodeOverlays.add(translated);
             }
             if (clearControl!=null) { windows.removeView(clearControl); clearControl=null; }
