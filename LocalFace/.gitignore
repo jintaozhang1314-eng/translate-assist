@@ -6,3 +6,8 @@ local.properties
 *.iml
 *.keystore
 *.jks
+.model-cache/
+app/src/main/assets/models/*
+!app/src/main/assets/models/manifest.json
+.venv/
+__pycache__/

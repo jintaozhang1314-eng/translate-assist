@@ -1,44 +1,62 @@
-# 本地视频换脸：安卓实验原型
+# LocalFace · 本地神经换脸研究版（约 400 MB 预算）
 
-这是源代码原型，不是经过验证的成品或 APK。
+这是可构建的 Android **研究试用版**。相较最初的三点贴图原型，已替换为真正的本地身份编码 + INSwapper 面部生成；不再把照片里的脸直接贴到每一帧。单个 APK 内含全部模型，运行时无需下载，不上传照片或视频，也没有 INTERNET 权限。
 
-## 环境与构建
-Android Studio，JDK 17，Android SDK 35。用 Android Studio 打开本目录，同步 Gradle 后通过 Build > Build APK(s) 构建。首次构建需要联网下载依赖。已补充 Gradle 8.9 Wrapper，可直接命令行构建。运行建议 Android 10 及以上。
+**模型仅限非商用研究。** 具体来源、权重限制及第三方运行库许可见 [MODEL_LICENSES.md](MODEL_LICENSES.md)，APK 内也包含许可说明。不要把它当成获得商业模型授权的产品。
 
-## 操作
-选择清晰正脸照片，选择单人短视频，点击开始处理。结果保存至 Movies/LocalFace。
-内置 ML Kit face-detection 16.1.7 检测模型，不申请 INTERNET 权限，不调用大模型。构建时下载依赖与运行时本地处理是两个不同阶段。
+## 安装与使用
 
-## 当前实现与限制
-- 逐帧检测最大人脸，以双眼和嘴部三点仿射对齐，椭圆区域贴合。
-- H.264 MP4，无音轨，固定 15fps，最多 30 秒，长边最多 720 像素。
-- 输出带 AI FACE SWAP 标记。
-- 尚未实现身份生成模型、肤色匹配、柔边融合、遮挡处理、目标身份锁定及跟踪平滑。多人视频可能切换目标；侧脸和遮挡可能失效。
-- MediaMetadataRetriever 逐帧取图速度较慢；长任务未放入前台服务，请保持页面打开，不旋转屏幕。
-- 设备编码器是否支持 Canvas 输入 Surface 仍需真机实测，部分设备可能需要改为 EGL 绘制。此原型的运行和换脸效果尚未经过真机验收。
-- 这是功能研究起点，尚不具备自然视频换脸成品效果。
+- 仅支持 **64 位 ARM（arm64-v8a）手机，Android 10+**。建议至少 8 GB 内存，空出 3 GB 以上存储空间。
+- 先用一张清晰正脸照片和 **3–5 秒单人视频**测试。照片尽量无遮挡、光线均匀、双眼及嘴角清晰。
+- 点「开始本地 AI 换脸」，通知和页面会显示进度，可以取消。前台服务负责处理，页面旋转不会重新创建处理任务。
+- 完成后点「查看已保存视频」，或到相册 `Movies/LocalFace` 查找。
+- 输出 H.264 MP4，15 fps，最长 30 秒，最长边不超过 1280、短边不超过 720 像素；**没有音轨**，始终带 `AI FACE SWAP · RESEARCH` 标记。
+- 使用 CPU 离线推理，**不是实时处理**。几秒视频也可能需要数分钟甚至更久，手机速度、发热、内存和耗电需实测。取消需等待当前模型载入或推理返回。
 
-下一阶段应先在真机验证解码/编码链路，再增加原声复用、网格变形、色彩融合和时间平滑。
+## 能力与限制
 
-## 本仓库构建与下载
+视频每帧的人脸五点用于对齐；照片只用于提取身份特征。模型根据视频脸部和照片身份重绘五官，尽量保留视频姿态、嘴型和表情，再进行肤色偏移修正、柔边融合与轻度关键点平滑。
 
-这是独立工程，位于翻译助手仓库的 `LocalFace/`，不替换根目录的翻译助手工程。
+- 模型原生生成面部为 **128×128**；720p 视频容器不意味着 720p 神经面部细节。预算内没有添加高清修复模型。
+- 这能替换身份五官和部分面部外观，**不能保证完整头型、头发、耳朵或所有脸型轮廓被替换**，也不能保证表情逐像素一致。
+- 大侧脸、闭眼、嘴部细节、遮挡和快速运动可能失真或闪烁。检测不到可用五点的帧保留原视频内容；整段没有可换脸帧时会报错，而非声称成功。
+- 只接受单人照片/视频，检测到多张人脸会停止，避免自动切换目标。
+- 没有 GPU/NNAPI 加速承诺，没有真机性能或质量验收结论。低内存设备可能无法运行；进程被系统回收后需重新开始，不提供断点续传。
+- 使用 EGL 编码输入和明确视频时间戳，替换原型中兼容性不确定的编码器 Canvas 输入；设备编码器、方向、播放与相册保存链路仍需真机验证。
+
+## 体积
+
+- 模型资产合计 **365,527,334 字节（约 365.5 MB）**：半精度身份编码器、半精度换脸器及身份映射矩阵；输入/输出保持 FP32。
+- 当前 Debug APK 约 **390 MB（十进制，包含全部模型）**。CI 会拒绝超过 400,000,000 字节的 APK，不通过填充文件凑体积。
+- 仅保留 arm64 原生库，并压缩 APK 中的原生库。模型不压缩，以便从 APK 内直接内存映射，不复制一整份模型到应用数据目录。系统安装时会解压原生库，所以安装后占用会大于 APK。
+
+## 构建与复现
+
+工程位于翻译助手仓库的 `LocalFace/`，独立构建，不替换翻译助手。要求完整 JDK 17、Android SDK 35 / Build Tools 34、Python 3.12。
 
 ```sh
 cd LocalFace
-# JAVA_HOME 指向完整 JDK 17，ANDROID_HOME 指向 Android SDK
-./gradlew assembleDebug lintDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+python -m venv .venv
+# Linux/macOS；Windows 使用 .venv\Scripts\activate
+. .venv/bin/activate
+python -m pip install -r tools/model-requirements.txt
+python tools/prepare_models.py
+python tools/smoke_models.py --reference-cache .model-cache
+# JAVA_HOME 指向 JDK 17，ANDROID_HOME 指向 SDK
+./gradlew assembleDebug testDebugUnitTest lintDebug
 ```
 
-APK 输出：`LocalFace/app/build/outputs/apk/debug/app-debug.apk`（从仓库根目录计算）。
+模型仅在**构建机器**下载，来自 InsightFace 官方 GitHub release，来源文件 SHA-256 固定。脚本执行 FP16 转换并与已提交的 manifest 校验，任何源文件/转换结果校验不符都中止，不关闭 TLS 或校验。
 
-GitHub Actions 选择 **LocalFace APK**，可手动 Run workflow；成功后下载 **LocalFace-debug-APK** artifact 并解压安装。支持的最低系统为 Android 9，但保存视频目前要求 Android 10+，建议使用 Android 10 或更高。Debug APK 供原型测试，不是发布版。
+权重超过 Git 普通文件限制，因此 **不直接提交模型大文件到 Git**；首次构建必须运行准备脚本。Gradle preBuild 会校验模型存在与 SHA-256，缺模型时不会生成一个假装可用的小 APK。下载缓存位于 `.model-cache/`，不提交。
 
-## 本次交付验证（2026-10-29）
+APK：`app/build/outputs/apk/debug/app-debug.apk`。GitHub Actions 选择 **LocalFace APK**，会自动准备模型、进行 CPU 数值验证、构建/单元测试/Lint 和体积检查；成功后下载 **LocalFace-debug-APK** artifact。CI 的 Debug 签名与本地不同，安装更新时可能需要先卸载旧包，卸载会清除应用状态。
 
-`assembleDebug` 和 `lintDebug` 已通过。Lint 为 0 个错误、9 个警告（原型的文字资源化、缺少专用图标及备份规则提示）。APK Debug 签名校验通过，包名 `com.localface`；最终安装包没有 INTERNET / ACCESS_NETWORK_STATE 权限。原型没有提供自动测试，本次未进行真机视频处理或换脸质量验收。
+## 验证证据与待验收
 
-为构建补齐了 Gradle Wrapper、AndroidX 配置、独立 GitHub Actions，并将 `orientation=1` 改为等价的 `LinearLayout.VERTICAL`。Manifest 显式移除依赖引入的联网权限，保持本地处理设计。没有扩展视频处理功能。
+- `validation/model-smoke.json`：ONNX Runtime 1.20.0 CPU 上的真实模型推理、身份变化响应及 FP16/FP32 对比。身份特征余弦相似度约 0.999996；生成结果平均绝对误差约 0.00072。测试输入包含合成张量，**这些数值不是视觉质量、相似度或手机速度评分**。
+- 已用官方公开示例图在云端完成一次参考图像换脸并检查输出；这不是 Android 真机或视频端到端验收。
+- JVM 测试覆盖五点相似变换、128 输入模板偏移、身份投影/归一化、退化输入拒绝及柔边遮罩。
+- 当前环境没有可用 ARM64 Android 手机，尚未完成 APK 安装、真实照片/视频推理、后台服务、EGL 编码播放、保存、取消、温度/内存或不同机型验收。
 
-本地 APK SHA-256：`f530819a2340bc7b8806984549da56f35af540abcc0370f2966b12e49ab9288a`。GitHub Actions 使用自身 Debug 签名，生成文件的哈希可不同。
+请先在自己的兼容手机上用短视频测试。不要根据 APK 已构建或 CPU 数值检查通过，就认定真机效果和性能已经保证。

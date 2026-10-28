@@ -51,4 +51,4 @@ GitHub Actions 在 push / PR 时运行相同构建、单元测试与 Lint；成�
 
 ## LocalFace 独立原型
 
-上传的本地视频换脸源码位于 [LocalFace/](LocalFace/README.md)，与翻译助手独立构建。GitHub Actions 中选择 **LocalFace APK**；成功后下载 **LocalFace-debug-APK**。该原型有无音轨、单人短视频及设备编码器兼容性等限制，详见其 README。
+[LocalFace/](LocalFace/README.md) 已加入约 400 MB 预算的本地神经换脸研究版（模型随 APK，arm64 / Android 10+），与翻译助手独立构建。GitHub Actions 选择 **LocalFace APK**，成功后下载 **LocalFace-debug-APK**。权重限非商用研究；128×128 面部生成、无音轨及未真机验收等限制详见其 README。

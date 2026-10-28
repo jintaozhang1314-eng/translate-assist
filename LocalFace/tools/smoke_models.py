@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Numerical CPU smoke checks; this does not assess visual quality or Android performance."""
+from pathlib import Path
+import argparse,hashlib,json,time
+import numpy as np
+import onnxruntime as ort
+root=Path(__file__).resolve().parents[1]/'app/src/main/assets/models'
+parser=argparse.ArgumentParser();parser.add_argument('--reference-cache',type=Path);args=parser.parse_args()
+report={'runtime':ort.__version__,'provider':'CPUExecutionProvider'}
+options=ort.SessionOptions();options.intra_op_num_threads=2;options.inter_op_num_threads=1
+rng=np.random.default_rng(42)
+encoder=ort.InferenceSession(str(root/'identity-fp16.onnx'),options,providers=['CPUExecutionProvider'])
+print('Encoder',[(i.name,i.shape,i.type) for i in encoder.get_inputs()],flush=True)
+identity_image=rng.uniform(-1,1,(1,3,112,112)).astype('float32')
+t=time.monotonic();embedding=encoder.run(None,{encoder.get_inputs()[0].name:identity_image})[0]
+assert embedding.shape==(1,512) and np.isfinite(embedding).all()
+report['identity_seconds']=time.monotonic()-t
+del encoder
+emap=np.fromfile(root/'emap.bin',dtype='<f4').reshape(512,512)
+latent=embedding/np.linalg.norm(embedding);latent=latent@emap;latent/=np.linalg.norm(latent)
+swapper=ort.InferenceSession(str(root/'swapper-fp16.onnx'),options,providers=['CPUExecutionProvider'])
+print('Swapper',[(i.name,i.shape,i.type) for i in swapper.get_inputs()],flush=True)
+target=rng.uniform(0,1,(1,3,128,128)).astype('float32')
+t=time.monotonic();output=swapper.run(None,{'target':target,'source':latent.astype('float32')})[0]
+assert output.shape==(1,3,128,128) and np.isfinite(output).all()
+report['swap_seconds']=time.monotonic()-t
+other=rng.normal(size=(1,512)).astype('float32');other/=np.linalg.norm(other)
+second=swapper.run(None,{'target':target,'source':other})[0]
+report['identity_change_mean_absolute_difference']=float(np.abs(output-second).mean())
+assert report['identity_change_mean_absolute_difference']>1e-5
+report['shape']=list(output.shape);report['finite']=True
+report['model_hashes']={n:hashlib.sha256((root/n).read_bytes()).hexdigest() for n in ['identity-fp16.onnx','swapper-fp16.onnx']}
+if args.reference_cache:
+ reference=ort.InferenceSession(str(args.reference_cache/'w600k_r50.onnx'),options,providers=['CPUExecutionProvider'])
+ expected=reference.run(None,{reference.get_inputs()[0].name:identity_image})[0]
+ report['fp16_identity_cosine']=float((embedding@expected.T).item()/(np.linalg.norm(embedding)*np.linalg.norm(expected)))
+ assert report['fp16_identity_cosine']>.995
+ del reference
+ reference=ort.InferenceSession(str(args.reference_cache/'inswapper_128.onnx'),options,providers=['CPUExecutionProvider'])
+ expected=reference.run(None,{'target':target,'source':latent.astype('float32')})[0]
+ report['fp16_swap_mean_absolute_error']=float(np.abs(expected-output).mean())
+ assert report['fp16_swap_mean_absolute_error']<.02
+ del reference
+path=Path(__file__).resolve().parents[1]/'validation/model-smoke.json';path.parent.mkdir(exist_ok=True);path.write_text(json.dumps(report,indent=2)+'\n')
+print(json.dumps(report,indent=2),flush=True)

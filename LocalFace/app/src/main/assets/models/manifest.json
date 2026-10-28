@@ -1,0 +1,27 @@
+{
+  "license": "InsightFace non-commercial research only; see MODEL_LICENSES.md",
+  "sources": {
+    "inswapper_128.onnx": {
+      "url": "https://github.com/deepinsight/insightface/releases/download/model-zoo/inswapper_128.onnx",
+      "sha256": "e4a3f08c753cb72d04e10aa0f7dbe3deebbf39567d4ead6dce08e98aa49e16af"
+    },
+    "buffalo_l.zip": {
+      "url": "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip",
+      "sha256": "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f"
+    }
+  },
+  "files": {
+    "swapper-fp16.onnx": {
+      "sha256": "8e056f6024b1417f89834716944350a26edb7b8387a070526aa1ecd43444c48a",
+      "bytes": 277276657
+    },
+    "identity-fp16.onnx": {
+      "sha256": "354cea6c10df410608f95a3bbf57a082ce05863e18609c1b074e8945a6583ce9",
+      "bytes": 87202101
+    },
+    "emap.bin": {
+      "sha256": "370af5bf707dafdbea8a40448d697d9697610bd223ecf92887af9c9cc7055ac8",
+      "bytes": 1048576
+    }
+  }
+}
