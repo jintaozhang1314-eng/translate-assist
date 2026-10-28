@@ -33,7 +33,27 @@ final class DeepSeekClient {
     ScreenTranslation translateScreen(String text, String apiKey) throws Exception {
         java.util.List<String> paragraphs = ScreenTranslation.paragraphs(text);
         if (paragraphs.isEmpty()) throw new UserError("未读到可翻译的文字。");
-        return ScreenTranslation.parse(complete(screenRequest(paragraphs), apiKey), paragraphs);
+        return translateNodes(paragraphs, apiKey);
+    }
+    ScreenTranslation translateNodes(java.util.List<String> paragraphs, String apiKey) throws Exception {
+        if (paragraphs.isEmpty()) throw new UserError("未读到可翻译的英文节点。");
+        java.util.List<String> chinese=new java.util.ArrayList<>();
+        java.util.List<Boolean> matched=new java.util.ArrayList<>();
+        for (int start=0; start<paragraphs.size(); start+=6) {
+            java.util.List<String> batch=new java.util.ArrayList<>(paragraphs.subList(start, Math.min(start+6,paragraphs.size())));
+            ScreenTranslation result=ScreenTranslation.fallback(batch);
+            for (int attempt=0; attempt<2; attempt++) {
+                if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("翻译已取消");
+                try {
+                    result=ScreenTranslation.parse(complete(screenRequest(batch),apiKey),batch);
+                    break;
+                } catch (org.json.JSONException | IncompleteCompletion e) {
+                    // Retry only this batch once. Exhausted batches retain all original text.
+                }
+            }
+            chinese.addAll(result.chinese); matched.addAll(result.translated);
+        }
+        return new ScreenTranslation(paragraphs,chinese,matched);
     }
     static JSONObject request(String text) throws Exception {
         JSONArray messages = new JSONArray()
@@ -72,9 +92,10 @@ final class DeepSeekClient {
                 response = output.toString("UTF-8");
             }
             JSONObject choice = new JSONObject(response).getJSONArray("choices").getJSONObject(0);
-            if (!"stop".equals(choice.optString("finish_reason"))) throw new UserError("回复未完整生成，请重试。");
+            if (!"stop".equals(choice.optString("finish_reason"))) throw new IncompleteCompletion();
             return choice.getJSONObject("message").getString("content");
         } finally { connection.disconnect(); }
     }
-    static final class UserError extends Exception { UserError(String message) { super(message); } }
+    static final class IncompleteCompletion extends UserError { IncompleteCompletion() { super("回复未完整生成，请重试。"); } }
+    static class UserError extends Exception { UserError(String message) { super(message); } }
 }

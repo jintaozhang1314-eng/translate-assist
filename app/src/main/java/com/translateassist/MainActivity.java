@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
             return insets;
         });
         TextView title = text("翻译 + AI 沟通助手", 26); layout.addView(title);
-        layout.addView(text("先配置密钥和权限，再开启悬浮球。切换到 Upwork 或浏览器后，单击「译」显示英中对照，长按生成建议回复；移动手指可拖动。", 16));
+        layout.addView(text("先配置密钥和权限，再开启悬浮球。切换到 Upwork 或浏览器后，单击「译」在英文位置覆盖中文，长按生成建议回复；移动手指可拖动。点 ✕ 清除覆盖；滚动后请再点「译」刷新。", 16));
         layout.addView(text("隐私提示：无障碍服务可读取其他应用的可见文字。只有单击或长按悬浮球才发送至 DeepSeek，可能产生 API 费用。请避开敏感页面；建议回复需人工确认，不会自动发送。", 15));
         status = text("", 16); layout.addView(status);
         button(layout, "1. 开启无障碍服务", () -> new AlertDialog.Builder(this).setTitle("允许读取屏幕文字？")

@@ -14,6 +14,8 @@ public final class OverlayService extends Service {
     private WindowManager windows;
     private BallView ball;
     private LinearLayout panel;
+    private final java.util.List<View> nodeOverlays=new java.util.ArrayList<>();
+    private View clearControl;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Future<?> pending;
@@ -91,11 +93,16 @@ public final class OverlayService extends Service {
         try { windows.addView(ball,position); } catch (RuntimeException e) { stopSelf(); }
     }
     private void runTask(boolean replyMode) {
-        removePanel();
-        if (!ScreenTextService.isConnected()) { showMessage("无障碍服务未连接，请回 APP 开启权限。"); return; }
-        String text = ScreenTextService.capture();
-        if (text.trim().isEmpty()) { showMessage("未读到可见文字。请切换到目标应用后重试；图片或受保护页面可能不支持。"); return; }
-        busy=true; ball.setText("…"); showMessage((replyMode ? "正在生成建议回复…" : "正在逐段翻译当前屏幕…") + "\n当前文字将发送至 DeepSeek。");
+        removePanel(); clearNodeOverlays();
+        if (!ScreenTextService.isConnected()) { taskMessage(replyMode,"无障碍服务未连接，请回 APP 开启权限。"); return; }
+        java.util.List<TextRegion> regions=replyMode ? java.util.Collections.emptyList() : ScreenTextService.captureNodes();
+        String text=replyMode ? ScreenTextService.capture() : "";
+        if (replyMode ? text.trim().isEmpty() : regions.isEmpty()) {
+            taskMessage(replyMode,"未读到可翻译的文字。图片、中文、URL、数字或受保护节点将跳过，请切换页面重试。"); return;
+        }
+        busy=true; ball.setText("…");
+        if (replyMode) showMessage("正在生成建议回复…\n当前文字将发送至 DeepSeek。");
+        else { showClearControl(); taskMessage(false,"正在分批翻译最多 40 个英文节点…"); }
         int request = ++generation;
         pending = worker.submit(() -> {
             Translation result = null; ScreenTranslation screen = null; String error = null;
@@ -103,7 +110,11 @@ public final class OverlayService extends Service {
                 DeepSeekClient client = new DeepSeekClient();
                 String key = new KeyStore(this).load();
                 if (replyMode) result = client.translate(text, key);
-                else screen = client.translateScreen(text, key);
+                else {
+                    java.util.List<String> originals=new java.util.ArrayList<>();
+                    for (TextRegion region:regions) originals.add(region.text);
+                    screen = client.translateNodes(originals, key);
+                }
             }
             catch (DeepSeekClient.UserError e) { error=e.getMessage(); }
             catch (org.json.JSONException e) { error=replyMode ? "模型返回格式不完整或回复超过 80 词，请重试。" : "翻译段落不完整或格式有误，请重试。"; }
@@ -114,16 +125,16 @@ public final class OverlayService extends Service {
             main.post(() -> {
                 if (destroyed || request != generation) return;
                 busy=false; ball.setText("译");
-                if (translated != null) showTranslation(translated);
+                if (translated != null) showTranslation(translated,regions);
                 else if (value != null) showResult(value);
-                else showMessage(message);
+                else { if (!replyMode) clearNodeOverlays(); taskMessage(replyMode,message); }
             });
         });
     }
     private LinearLayout content() {
         removePanel(); panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(dp(16),dp(10),dp(16),dp(10)); panel.setBackgroundColor(Color.WHITE);
         Button close = new Button(this); close.setText(busy ? "取消并关闭" : "关闭");
-        close.setOnClickListener(v -> { generation++; if (pending != null) pending.cancel(true); busy=false; if (ball != null) ball.setText("译"); removePanel(); }); panel.addView(close);
+        close.setOnClickListener(v -> cancelTask()); panel.addView(close);
         return panel;
     }
     private TextView label(String text) { TextView view=new TextView(this); view.setText(text); view.setTextSize(16); view.setTextColor(Color.rgb(25,30,40)); view.setPadding(0,dp(8),0,dp(8)); return view; }
@@ -145,21 +156,66 @@ public final class OverlayService extends Service {
         body.addView(copyButton("复制英文回复",result.replyEn));
         box.addView(scroll,new LinearLayout.LayoutParams(-1,0,1)); attach();
     }
-    private void showTranslation(ScreenTranslation result) {
-        LinearLayout box=content();
-        box.addView(label("当前屏幕 · 英中对照"));
-        box.addView(copyButton("复制全部英中对照",result.copyText()));
-        ScrollView scroll=new ScrollView(this);
-        LinearLayout body=new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL); scroll.addView(body);
-        for (int i=0; i<result.originals.size(); i++) {
-            TextView original=label(result.originals.get(i)); original.setTextIsSelectable(true);
-            original.setTypeface(null,android.graphics.Typeface.BOLD);
-            body.addView(original);
-            TextView chinese=label(result.chinese.get(i)); chinese.setTextIsSelectable(true); body.addView(chinese);
-            View divider=new View(this); divider.setBackgroundColor(Color.LTGRAY);
-            body.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
-        }
-        box.addView(scroll,new LinearLayout.LayoutParams(-1,0,1)); attach();
+    private void taskMessage(boolean replyMode, String message) {
+        if (replyMode) showMessage(message);
+        else Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+    }
+    private void cancelTask() {
+        generation++; if (pending!=null) pending.cancel(true); busy=false;
+        if (ball!=null) ball.setText("译");
+        removePanel(); clearNodeOverlays();
+    }
+    // getBoundsInScreen uses physical left-origin coordinates, including in RTL locales.
+    @android.annotation.SuppressLint("RtlHardcoded")
+    private WindowManager.LayoutParams screenParams(int width, int height, int x, int y) {
+        WindowManager.LayoutParams p=params(width,height);
+        p.gravity=Gravity.TOP | Gravity.LEFT;
+        p.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        p.x=x; p.y=y;
+        if (Build.VERSION.SDK_INT>=28) p.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        if (Build.VERSION.SDK_INT>=30) p.setFitInsetsTypes(0);
+        return p;
+    }
+    private void showClearControl() {
+        if (clearControl!=null) return;
+        Button close=new Button(this); close.setText("✕"); close.setTextSize(20);
+        close.setContentDescription("取消翻译并清除全部节点覆盖"); close.setPadding(0,0,0,0);
+        close.setOnClickListener(v -> cancelTask());
+        android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+        windows.getDefaultDisplay().getRealMetrics(metrics);
+        clearControl=close;
+        try { windows.addView(close,screenParams(dp(48),dp(48),Math.max(0,metrics.widthPixels-dp(60)),dp(48))); }
+        catch (RuntimeException e) { clearControl=null; stopSelf(); }
+    }
+    private void showTranslation(ScreenTranslation result, java.util.List<TextRegion> regions) {
+        // Every text node owns one small window. Never allocate a full-screen container.
+        try {
+            for (int i=0; i<regions.size(); i++) {
+                if (!result.translated.get(i)) continue; // Missing translations leave actual English untouched.
+                TextRegion region=regions.get(i);
+                TextView translated=new TextView(this);
+                translated.setText(result.chinese.get(i)); translated.setTextColor(Color.BLACK);
+                translated.setBackgroundColor(Color.WHITE); translated.setPadding(0,0,0,0);
+                translated.setIncludeFontPadding(false); translated.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                translated.setAutoSizeTextTypeUniformWithConfiguration(8,24,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+                translated.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                WindowManager.LayoutParams p=screenParams(region.width(),region.height(),region.left,region.top);
+                p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_SECURE;
+                // On Android 12+, opaque untrusted windows block touch-through. Nonoverlapping
+                // node windows stay at/below the system opacity threshold to keep controls usable.
+                if (Build.VERSION.SDK_INT>=31) p.alpha=Math.min(0.8f,getSystemService(android.hardware.input.InputManager.class).getMaximumObscuringOpacityForTouch());
+                windows.addView(translated,p); nodeOverlays.add(translated);
+            }
+            if (clearControl!=null) { windows.removeView(clearControl); clearControl=null; }
+            showClearControl();
+            if (ball!=null) { WindowManager.LayoutParams p=(WindowManager.LayoutParams)ball.getLayoutParams(); windows.removeView(ball); windows.addView(ball,p); }
+            if (result.missingCount()>0) taskMessage(false,"有 "+result.missingCount()+" 处未翻译，已保留英文原文。");
+        } catch (RuntimeException e) { clearNodeOverlays(); taskMessage(false,"无法显示节点覆盖，请检查悬浮窗权限后重试。"); }
+    }
+    private void clearNodeOverlays() {
+        for (View view:nodeOverlays) { try { windows.removeView(view); } catch (RuntimeException ignored) {} }
+        nodeOverlays.clear();
+        if (clearControl!=null) { try { windows.removeView(clearControl); } catch (RuntimeException ignored) {} clearControl=null; }
     }
     private Button copyButton(String title, String text) {
         Button copy=new Button(this); copy.setText(title); copy.setOnClickListener(v -> {
@@ -170,6 +226,6 @@ public final class OverlayService extends Service {
         }); return copy;
     }
     private void removePanel() { if (panel != null) { try { windows.removeView(panel); } catch (RuntimeException ignored) {} panel=null; } }
-    @Override public void onDestroy() { destroyed=true; generation++; if (pending!=null) pending.cancel(true); worker.shutdownNow(); main.removeCallbacksAndMessages(null); removePanel(); if(ball!=null) { try { windows.removeView(ball); } catch(RuntimeException ignored) {} ball=null; } stopForeground(STOP_FOREGROUND_REMOVE); super.onDestroy(); }
+    @Override public void onDestroy() { destroyed=true; generation++; if (pending!=null) pending.cancel(true); worker.shutdownNow(); main.removeCallbacksAndMessages(null); removePanel(); clearNodeOverlays(); if(ball!=null) { try { windows.removeView(ball); } catch(RuntimeException ignored) {} ball=null; } stopForeground(STOP_FOREGROUND_REMOVE); super.onDestroy(); }
     @Override public IBinder onBind(Intent intent) { return null; }
 }

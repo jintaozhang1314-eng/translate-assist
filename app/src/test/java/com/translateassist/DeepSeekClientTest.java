@@ -48,6 +48,56 @@ public class DeepSeekClientTest {
         assertEquals(DeepSeekClient.TRANSLATION_PROMPT,sent.getJSONArray("messages").getJSONObject(0).getString("content"));
         assertFalse(sent.toString().contains("reply_en")); assertTrue(c.disconnected);
     }
+    private FakeConnection screenResponse(String content, String finish) throws Exception {
+        FakeConnection c=new FakeConnection();
+        c.response=new JSONObject().put("choices",new JSONArray().put(new JSONObject().put("finish_reason",finish).put("message",new JSONObject().put("content",content)))).toString().getBytes("UTF-8");
+        return c;
+    }
+    @Test public void fortyNodesUseSevenSmallBatchesAndKeepIdsAligned() throws Exception {
+        java.util.List<FakeConnection> calls=new java.util.ArrayList<>();
+        DeepSeekClient client=new DeepSeekClient(url -> {
+            try { FakeConnection c=screenResponse("{\"segments\":[{\"id\":0,\"zh\":\"首段\"}]}","stop"); calls.add(c); return c; }
+            catch(Exception e) { throw new IOException(e); }
+        });
+        java.util.List<String> originals=new java.util.ArrayList<>();
+        for(int i=0;i<40;i++) originals.add("Paragraph "+i);
+        ScreenTranslation result=client.translateNodes(originals,"test");
+        assertEquals(7,calls.size()); assertEquals(33,result.missingCount());
+        for(int i=0;i<calls.size();i++) {
+            FakeConnection c=calls.get(i);
+            JSONArray sent=new JSONObject(new JSONObject(c.sent.toString("UTF-8")).getJSONArray("messages").getJSONObject(1).getString("content")).getJSONArray("segments");
+            assertEquals(i==6?4:6,sent.length()); assertEquals("Paragraph "+i*6,sent.getJSONObject(0).getString("text"));
+            assertEquals("首段",result.chinese.get(i*6)); assertTrue(c.disconnected);
+        }
+    }
+    @Test public void malformedBatchRetriesOnceAndContinuesWithNextBatch() throws Exception {
+        java.util.List<FakeConnection> queue=responses(
+            screenResponse("broken","stop"),screenResponse("still broken","stop"),
+            screenResponse("{\"segments\":[{\"id\":0,\"zh\":\"第七段\"}]}","stop"));
+        java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+        ScreenTranslation r=new DeepSeekClient(url -> queue.get(calls.getAndIncrement())).translateScreen("One\nTwo\nThree\nFour\nFive\nSix\nSeven","test");
+        assertEquals(3,calls.get()); assertEquals("One",r.chinese.get(0)); assertEquals("第七段",r.chinese.get(6)); assertEquals(6,r.missingCount());
+    }
+    private java.util.List<FakeConnection> responses(FakeConnection... values) { return java.util.Arrays.asList(values); }
+    @Test public void incompleteBatchRetriesAndUsesSecondResponse() throws Exception {
+        java.util.List<FakeConnection> queue=responses(screenResponse("{}","length"),screenResponse("{\"segments\":[{\"id\":0,\"zh\":\"成功\"}]}","stop"));
+        java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+        ScreenTranslation r=new DeepSeekClient(url -> queue.get(calls.getAndIncrement())).translateScreen("Hello","test");
+        assertEquals(2,calls.get()); assertEquals("成功",r.chinese.get(0));
+    }
+    @Test public void repeatedIncompleteBatchFallsBackWithoutThirdAttempt() throws Exception {
+        FakeConnection a=screenResponse("{}","length"), b=screenResponse("{}","length");
+        java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+        ScreenTranslation r=new DeepSeekClient(url -> calls.getAndIncrement()==0?a:b).translateScreen("Hello","test");
+        assertEquals(2,calls.get()); assertEquals("Hello",r.chinese.get(0)); assertFalse(r.translated.get(0));
+    }
+    @Test public void authenticationFailureIsNotRetriedOrHidden() throws Exception {
+        FakeConnection c=new FakeConnection();c.status=401;
+        java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+        try { new DeepSeekClient(url -> { calls.incrementAndGet();return c; }).translateScreen("Hello","bad"); fail(); }
+        catch(DeepSeekClient.UserError e) { assertTrue(e.getMessage().contains("密钥")); }
+        assertEquals(1,calls.get());
+    }
     private void statusError(int status, String expected) throws Exception {
         FakeConnection c=new FakeConnection(); c.status=status;
         try { new DeepSeekClient(url -> c).translate("screen","synthetic-test-key"); fail("Expected status error"); }

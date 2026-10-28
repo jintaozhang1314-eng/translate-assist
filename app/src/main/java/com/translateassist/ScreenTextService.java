@@ -24,6 +24,40 @@ public final class ScreenTextService extends AccessibilityService {
         // Always refresh at click time; do not translate stale cached content after switching apps.
         return connected == null ? "" : connected.readCurrentScreen();
     }
+    public static java.util.List<TextRegion> captureNodes() {
+        return connected == null ? java.util.Collections.emptyList() : connected.readNodes();
+    }
+    private java.util.List<TextRegion> readNodes() {
+        AccessibilityNodeInfo root=null;
+        try {
+            root=getRootInActiveWindow();
+            if (root==null || (root.getPackageName()!=null && getPackageName().contentEquals(root.getPackageName())))
+                return java.util.Collections.emptyList();
+            java.util.List<TextRegion> candidates=new java.util.ArrayList<>();
+            collectNodes(root,candidates,new int[]{0},0);
+            android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+            getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealMetrics(metrics);
+            return TextRegion.select(candidates,metrics.widthPixels,metrics.heightPixels);
+        } catch (IllegalStateException | SecurityException e) { return java.util.Collections.emptyList(); }
+        finally { if (root!=null) root.recycle(); }
+    }
+    private void collectNodes(AccessibilityNodeInfo node, java.util.List<TextRegion> result, int[] visited, int depth) {
+        if (depth>50 || visited[0]++>=1500 || node.isPassword()) return;
+        if (node.isVisibleToUser() && node.getText()!=null) {
+            String text=node.getText().toString().trim();
+            if (text.length()<=12000 && TextRegion.needsTranslation(text)) {
+                android.graphics.Rect bounds=new android.graphics.Rect();
+                node.getBoundsInScreen(bounds);
+                result.add(new TextRegion(text,bounds.left,bounds.top,bounds.right,bounds.bottom));
+            }
+        }
+        for (int i=0; i<node.getChildCount() && visited[0]<1500; i++) {
+            AccessibilityNodeInfo child=node.getChild(i);
+            if (child!=null) {
+                try { collectNodes(child,result,visited,depth+1); } finally { child.recycle(); }
+            }
+        }
+    }
     private String readCurrentScreen() {
         AccessibilityNodeInfo root = null;
         try {

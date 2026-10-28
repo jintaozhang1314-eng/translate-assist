@@ -12,7 +12,10 @@ final class ScreenTranslation {
     final List<String> originals;
     final List<String> chinese;
 
-    private ScreenTranslation(List<String> originals, List<String> chinese) {
+    final List<Boolean> translated;
+
+    ScreenTranslation(List<String> originals, List<String> chinese, List<Boolean> translated) {
+        this.translated = Collections.unmodifiableList(new ArrayList<>(translated));
         this.originals = Collections.unmodifiableList(new ArrayList<>(originals));
         this.chinese = Collections.unmodifiableList(new ArrayList<>(chinese));
     }
@@ -31,20 +34,30 @@ final class ScreenTranslation {
         Object parsed = tokener.nextValue();
         if (!(parsed instanceof JSONObject) || tokener.nextClean() != 0) throw new JSONException("需要 JSON 对象");
         JSONArray segments = ((JSONObject) parsed).getJSONArray("segments");
-        if (originals.isEmpty() || segments.length() != originals.size()) throw new JSONException("段落数量不匹配");
-        List<String> chinese = new ArrayList<>(Collections.nCopies(originals.size(), null));
+        List<String> chinese = new ArrayList<>(originals);
+        List<Boolean> translated = new ArrayList<>(Collections.nCopies(originals.size(), false));
         for (int i = 0; i < segments.length(); i++) {
-            JSONObject segment = segments.getJSONObject(i);
-            Object rawId = segment.get("id");
-            if (!(rawId instanceof Number)) throw new JSONException("段落编号无效");
+            JSONObject segment = segments.optJSONObject(i);
+            if (segment == null) continue;
+            Object rawId = segment.opt("id");
+            if (!(rawId instanceof Number)) continue;
             int id = ((Number) rawId).intValue();
-            if (((Number) rawId).doubleValue() != id || id < 0 || id >= originals.size() || chinese.get(id) != null)
-                throw new JSONException("段落编号重复或越界");
-            Object zh = segment.get("zh");
-            if (!(zh instanceof String) || ((String) zh).trim().isEmpty()) throw new JSONException("缺少译文");
-            chinese.set(id, ((String) zh).trim());
+            if (((Number) rawId).doubleValue() != id || id < 0 || id >= originals.size() || translated.get(id)) continue;
+            Object zh = segment.opt("zh");
+            if (!(zh instanceof String) || ((String) zh).trim().isEmpty()) continue;
+            chinese.set(id, ((String) zh).trim()); translated.set(id, true);
         }
-        return new ScreenTranslation(originals, chinese);
+        return new ScreenTranslation(originals, chinese, translated);
+    }
+
+    static ScreenTranslation fallback(List<String> originals) {
+        return new ScreenTranslation(originals, originals, Collections.nCopies(originals.size(), false));
+    }
+
+    int missingCount() {
+        int count=0;
+        for (boolean matched:translated) if (!matched) count++;
+        return count;
     }
 
     String copyText() {
