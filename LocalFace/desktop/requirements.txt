@@ -1,0 +1,3 @@
+# Windows x64 / Python 3.11; do not install CPU ORT alongside GPU ORT.
+-r requirements-common.txt
+onnxruntime-gpu[cuda,cudnn]==1.21.1

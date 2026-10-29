@@ -8,8 +8,8 @@ android {
         applicationId="com.localface"
         minSdk=29
         targetSdk=35
-        versionCode=4
-        versionName="0.3.1-background"
+        versionCode=5
+        versionName="0.4-pc"
         testInstrumentationRunner="com.localface.CodecSelfTest"
         ndk { abiFilters += "arm64-v8a" }
     }

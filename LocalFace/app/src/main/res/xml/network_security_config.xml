@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Default platform HTTP clients cannot trust public/user CAs. Only PcClient's
+         explicitly pinned TrustManager can contact the paired computer. The
+         placeholder CA private key was discarded and is never distributed. -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="@raw/local_only_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

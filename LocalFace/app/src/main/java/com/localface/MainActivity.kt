@@ -51,7 +51,7 @@ class MainActivity : Activity() {
         box.setOnApplyWindowInsetsListener { view,insets -> view.setPadding(32+insets.systemWindowInsetLeft,24+insets.systemWindowInsetTop,32+insets.systemWindowInsetRight,24+insets.systemWindowInsetBottom);insets }
         fun text(value: String)=TextView(this).apply { text=value;textSize=16f;setPadding(0,12,0,12);box.addView(this) }
         text("LocalFace · 换脸 / 人脸修复 / 融合").textSize=23f
-        text("模型随 APK 安装，完全本地处理。最长 5 分钟视频，输出最高 720p；先预览前 3 秒，再决定是否完整处理。")
+        text("本机模式模型随 APK 安装；也可使用下方自己的电脑 GPU 处理。最长 5 分钟视频，输出最高 720p；建议先预览前 3 秒。")
         text("仅支持 ARM64、Android 10+。增强模式建议 12 GB 内存、至少 6 GB 空间；CPU 处理可能持续数小时并发热。每 2 秒输入视频保存进度，暂停后可继续；系统后台时限到达后需回到页面继续。")
         text("开始后可切换应用或锁屏，通知栏可查看进度和暂停。为减少系统中断，请在应用电池设置中允许后台运行 / 不限制，并允许通知；部分手机还需手动允许自启动。")
         box.addView(Button(this).apply { text="后台运行 / 电池设置";setOnClickListener {
@@ -94,6 +94,9 @@ class MainActivity : Activity() {
         seekLabel(feather,featherText) { "融合柔和度 ${it+1}：越大边缘越柔和" }
         audio=toggle("保留原音（支持直接保留 AAC）",selected.keepAudio)
         text("若原视频音轨编码不受支持，将在处理前提示；可关闭原音重试。更换素材、预览模式或参数会重建当前进度。")
+        box.addView(Button(this).apply { text="使用自己的电脑 GPU 处理（局域网）";setOnClickListener {
+            startActivity(Intent(this@MainActivity,PcActivity::class.java).putExtra("photo",photo?.toString()).putExtra("video",video?.toString()).putExtra("options",options(false).json()))
+        } })
         status=text("")
         preview=Button(this).apply { text="先生成前 3 秒预览";setOnClickListener { launch(true) };box.addView(this) }
         start=Button(this).apply { text="开始 / 继续完整处理";setOnClickListener { launch(false) };box.addView(this) }
@@ -116,6 +119,7 @@ class MainActivity : Activity() {
     private fun launch(previewOnly: Boolean) {
         if(photo==null || video==null) { Toast.makeText(this,"请先选择照片和视频",Toast.LENGTH_LONG).show();return }
         if(ProcessingService.isRunning) return
+        if(PcTransferService.active.get()) { Toast.makeText(this,"请等待电脑传输结束或先暂停",Toast.LENGTH_LONG).show();return }
         val settings=options(previewOnly)
         AlertDialog.Builder(this).setTitle(if(previewOnly) "生成 3 秒预览？" else "开始 / 继续本地处理？")
             .setMessage("处理可能较慢。相同素材和参数会从已完成分段继续；切换预览或修改参数会清除旧分段重新开始。模型限非商用研究，输出带 AI 水印。")

@@ -1,0 +1,79 @@
+{
+  "version": "0.4-pc",
+  "apk_bytes": 824320845,
+  "apk_sha256": "064a303283b6e858852eecc46550675ba60bb8847ce54e4a4c8684c5e795b4e8",
+  "pc_zip_bytes": 75949,
+  "pc_zip_sha256": "ea5609708661c7da32a2165b63f654756bf1ee3c0f1de7fef8f6c942921c44b5",
+  "checks": [
+    "assembleDebug passed",
+    "lintDebug passed (warnings, no errors)",
+    "apksigner verify passed",
+    "11 desktop pytest tests passed, including actual local HTTPS and FFmpeg checkpoint/resume/audio",
+    "PC package excludes weights, private keys, pairings and jobs"
+  ],
+  "android_unit_tests": [
+    {
+      "name": "com.localface.FaceMathTest",
+      "tests": "6",
+      "failures": "0",
+      "errors": "0"
+    },
+    {
+      "name": "com.localface.PcAddressTest",
+      "tests": "1",
+      "failures": "0",
+      "errors": "0"
+    },
+    {
+      "name": "com.localface.VideoPlanTest",
+      "tests": "6",
+      "failures": "0",
+      "errors": "0"
+    },
+    {
+      "name": "com.localface.FusionMathTest",
+      "tests": "4",
+      "failures": "0",
+      "errors": "0"
+    },
+    {
+      "name": "com.localface.FaceTargetTrackerTest",
+      "tests": "6",
+      "failures": "0",
+      "errors": "0"
+    }
+  ],
+  "neural_cpu_reference": {
+    "scope": "CPU reference image and 0.4-second neural video only; not Windows CUDA or 1660 speed validation",
+    "provider": "CPUExecutionProvider",
+    "changed": true,
+    "pixel_difference": 2.015078067779541,
+    "models": [
+      "swapper-fp16.onnx",
+      "identity-fp16.onnx",
+      "emap.bin",
+      "gfpgan_1.4.onnx",
+      "bisenet_resnet_34.onnx",
+      "det_10g.onnx"
+    ],
+    "shape": [
+      231,
+      216,
+      3
+    ],
+    "video": {
+      "frames": 2,
+      "changed": 2,
+      "state": "done",
+      "duration_seconds": 0.4
+    },
+    "image_inference_seconds": 7.005415438001364
+  },
+  "device_network": "Harness compiled. Android 35 x86 software emulator package manager failed to install test APK (Broken pipe); no passed Android network instrumentation claimed yet.",
+  "limitations": [
+    "No Windows/NVIDIA GPU in cloud: Windows CUDA DLL loading, 1660 VRAM/performance, and physical phone LAN end-to-end remain unverified.",
+    "Result downloads restart from beginning after failure; input uploads and PC processing support checkpoints.",
+    "PC files remain until explicit task deletion; TLS provides transit encryption, local files are not separately encrypted."
+  ],
+  "publication": "Push configured to trigger independent APK and PC-package Actions jobs; remote build completion not yet observed."
+}

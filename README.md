@@ -49,6 +49,6 @@ GitHub Actions 在 push / PR 时运行相同构建、单元测试与 Lint；成�
 
 验收结果及未验证项目见 [DELIVERY.md](DELIVERY.md)。
 
-## LocalFace 本地增强版
+## LocalFace 本机与私人电脑增强版
 
-[LocalFace/](LocalFace/README.md) 包含本地换脸、人脸修复、分割融合及 5 分钟输入支持，与翻译助手独立构建。提供误检容错跟踪、短预览、参数调整、分段继续及 AAC 原音保留。模型约 800 MB，APK 约 825 MB；权重含非商用研究限制，ARM64 真机效果与性能仍需验收。使用与构建见子目录 README。
+[LocalFace/](LocalFace/README.md) 包含本地换脸、人脸修复、分割融合及 5 分钟输入支持，与翻译助手独立构建。提供误检容错跟踪、短预览、参数调整、分段继续及 AAC 原音保留。0.4 增加 Windows CUDA 私人电脑处理端，手机经配对 HTTPS 局域网上传、控制和下载，详见 [电脑端安装说明](LocalFace/desktop/README.md)。模型约 800 MB，APK 约 825 MB；权重含非商用研究限制，ARM64 真机效果与性能仍需验收。使用与构建见子目录 README。
