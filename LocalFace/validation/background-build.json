@@ -1,0 +1,18 @@
+{
+  "version": "0.3.1-background",
+  "apk_bytes": 823731287,
+  "apk_sha256": "827412abf06bdd208221c83bd6024b96acc55abbca728d05ade4bf38b310bff6",
+  "checks": [
+    "assembleDebug passed",
+    "22 existing JVM tests passed",
+    "lintDebug passed",
+    "apksigner verify passed"
+  ],
+  "background_changes": [
+    "START_REDELIVER_INTENT requests task recovery after process reclamation",
+    "stopWithTask=false",
+    "Immediate ongoing foreground notification on Android 12+",
+    "Application battery and notification settings guidance"
+  ],
+  "device_validation": "Not tested on ARM64 phone; manufacturer restrictions, force-stop, reboot and Android foreground processing time limit can prevent continuation."
+}

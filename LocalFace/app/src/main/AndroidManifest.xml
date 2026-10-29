@@ -10,7 +10,7 @@
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
-        <service android:name=".ProcessingService" android:exported="false" android:foregroundServiceType="mediaProcessing|specialUse">
+        <service android:name=".ProcessingService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="mediaProcessing|specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User initiated offline neural video processing on Android versions before mediaProcessing service type" />
         </service>
     </application>

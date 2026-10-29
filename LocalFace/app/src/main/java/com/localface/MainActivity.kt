@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
 import android.os.*
 import android.view.View
 import android.widget.*
@@ -52,6 +53,15 @@ class MainActivity : Activity() {
         text("LocalFace · 换脸 / 人脸修复 / 融合").textSize=23f
         text("模型随 APK 安装，完全本地处理。最长 5 分钟视频，输出最高 720p；先预览前 3 秒，再决定是否完整处理。")
         text("仅支持 ARM64、Android 10+。增强模式建议 12 GB 内存、至少 6 GB 空间；CPU 处理可能持续数小时并发热。每 2 秒输入视频保存进度，暂停后可继续；系统后台时限到达后需回到页面继续。")
+        text("开始后可切换应用或锁屏，通知栏可查看进度和暂停。为减少系统中断，请在应用电池设置中允许后台运行 / 不限制，并允许通知；部分手机还需手动允许自启动。")
+        box.addView(Button(this).apply { text="后台运行 / 电池设置";setOnClickListener {
+            AlertDialog.Builder(this@MainActivity).setTitle("允许后台处理")
+                .setMessage("在系统应用信息中打开电池 / 耗电管理，选择允许后台运行或不限制；同时允许通知。部分品牌需额外允许自启动。强制停止或系统处理时限仍会中断任务，可回来继续。")
+                .setNegativeButton("关闭",null).setPositiveButton("打开应用设置") { _,_ ->
+                    try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:$packageName"))) }
+                    catch(_: RuntimeException) { Toast.makeText(this@MainActivity,"请在系统设置中查找 LocalFace 的电池与通知权限",Toast.LENGTH_LONG).show() }
+                }.show()
+        } })
         text("模型含非商用研究限制。输出保留 AI 水印。修复模型可能改变细节，遮挡、跳切和快速运动仍可能失败；不稳定帧保留原画面。")
         fun picker(label: String,type: String,code: Int)=Button(this).apply {
             text=label;setOnClickListener { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {

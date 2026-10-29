@@ -32,9 +32,12 @@ class ProcessingService : Service() {
     private fun notification(text: String,percent: Int): Notification {
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val pause=PendingIntent.getService(this,1,Intent(this,ProcessingService::class.java).setAction("PAUSE"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(this,"processing").setSmallIcon(android.R.drawable.ic_menu_slideshow).setContentTitle("LocalFace · 换脸 / 修复 / 融合")
-            .setContentText(text).setContentIntent(open).setOngoing(true).setProgress(100,percent,percent==0)
-            .addAction(Notification.Action.Builder(null,"暂停并保留进度",pause).build()).build()
+        val builder=Notification.Builder(this,"processing").setSmallIcon(android.R.drawable.ic_menu_slideshow).setContentTitle("LocalFace · 换脸 / 修复 / 融合")
+            .setContentText(text).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
+            .setProgress(100,percent,percent==0)
+            .addAction(Notification.Action.Builder(null,"暂停并保留进度",pause).build())
+        if(Build.VERSION.SDK_INT>=31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        return builder.build()
     }
     private fun update(text: String,percent: Int,running: Boolean=true,result: Uri?=null) {
         if(prefs.getString("token",null)!=token) return
@@ -47,7 +50,7 @@ class ProcessingService : Service() {
             if(task==null) { stopSelf();return START_NOT_STICKY }
             cancelled.set(true);update("正在暂停，请等待当前推理返回；已完成分段会保留…",prefs.getInt("progress",0));return START_NOT_STICKY
         }
-        if(task!=null) return START_NOT_STICKY
+        if(task!=null) return START_REDELIVER_INTENT
         val video=intent?.getStringExtra("video")?.let(Uri::parse);val photo=intent?.getStringExtra("photo")?.let(Uri::parse)
         val options=try { ProcessingOptions.parse(intent?.getStringExtra("options")) } catch(_: Exception) { stopSelf();return START_NOT_STICKY }
         if(video==null || photo==null) { stopSelf();return START_NOT_STICKY }
@@ -85,7 +88,9 @@ class ProcessingService : Service() {
         } catch(e: Exception) {
             update("无法启动后台处理：${e.message}",0,false);releaseWakeLock();workerActive.set(false);ownsWorker=false;stopSelf()
         }
-        return START_NOT_STICKY
+        // Persist the start intent in Android: after process reclamation, reopen the
+        // same persisted document URIs and resume validated completed chunks.
+        return START_REDELIVER_INTENT
     }
     override fun onTimeout(startId: Int,fgsType: Int) {
         timedOut=true;cancelled.set(true)
