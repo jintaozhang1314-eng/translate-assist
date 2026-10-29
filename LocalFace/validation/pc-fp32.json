@@ -1,0 +1,32 @@
+{
+  "desktop_tests": 14,
+  "result": "passed",
+  "cpu_fp32_reference": {
+    "scope": "CPU reference image and optional short video; not Windows CUDA or 1660 speed validation",
+    "provider": "CPUExecutionProvider",
+    "image_inference_seconds": 5.385448187000293,
+    "changed": true,
+    "pixel_difference": 2.015819549560547,
+    "models": [
+      "emap.bin",
+      "gfpgan_1.4.onnx",
+      "bisenet_resnet_34.onnx",
+      "det_10g.onnx",
+      "swapper-fp32.onnx",
+      "identity-fp32.onnx"
+    ],
+    "shape": [
+      231,
+      216,
+      3
+    ],
+    "video": {
+      "frames": 2,
+      "changed": 2,
+      "state": "done",
+      "duration_seconds": 0.4
+    }
+  },
+  "scope": "Original FP32 source hashes verified; actual CPU reference image and two-frame video passed. Windows DLL discovery covered with a simulated environment. Actual NVIDIA 1660 CUDA NaN resolution and VRAM usage require user retest.",
+  "update": "Preserve .venv/private. Run upgrade_precision.py, restart server, delete old task and create preview. No weight redownload if verified cache remains."
+}

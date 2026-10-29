@@ -18,10 +18,12 @@ def main():
     parser.add_argument('--cache', type=Path, required=True)
     parser.add_argument('--photo', type=Path, required=True, help='Public reference image; never uploaded')
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--fp32', action='store_true', help='Use verified original PC FP32 models')
     parser.add_argument('--video', action='store_true', help='Also run a short actual neural video through checkpoints/FFmpeg')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        directory = Path(temp)
+        directory = Path(temp) / 'models'
+        directory.mkdir()
         manifest = json.loads((args.assets / 'manifest.json').read_text())
         import hashlib
         from jobs import digest
@@ -39,6 +41,17 @@ def main():
         (directory / 'det_10g.onnx').write_bytes(detector)
         manifest['files']['det_10g.onnx'] = dict(sha256=hashlib.sha256(detector).hexdigest(), bytes=len(detector))
         atomic_json(directory / 'manifest.json', manifest)
+        if args.fp32:
+            cache = directory.parent / 'cache'
+            cache.mkdir()
+            for name in ['inswapper_128.onnx', 'w600k_r50.onnx']:
+                try:
+                    (cache / name).hardlink_to(args.cache / name)
+                except OSError:
+                    shutil.copyfile(args.cache / name, cache / name)
+            from upgrade_precision import upgrade
+            upgrade(directory.parent)
+            manifest = json.loads((directory / 'manifest.json').read_text())
         engine = Engine(directory, cuda=False)
         photo = cv2.imread(str(args.photo))
         faces = sorted(engine.detect(photo), key=lambda f: f['box'][0])

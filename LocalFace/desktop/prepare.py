@@ -30,6 +30,8 @@ def main():
     (output / 'det_10g.onnx').write_bytes(data)
     manifest['files']['det_10g.onnx'] = {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    from upgrade_precision import upgrade
+    upgrade(HERE / 'private')
     print('Models ready. Network is not needed for processing.')
 
 

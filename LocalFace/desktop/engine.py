@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 from diagnostics import call
+from runtime import configure_dlls
 
 ARC = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
                 [41.5493, 92.3655], [70.7299, 92.2041]], np.float32)
@@ -64,27 +65,30 @@ def select_target(faces, reference, embed):
 class Engine:
     def __init__(self, directory, cuda=True):
         directory = Path(directory)
-        manifest = json.loads((directory / 'manifest.json').read_text())
+        manifest = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
         for name, entry in manifest['files'].items():
             with (directory / name).open('rb') as stream:
                 if hashlib.file_digest(stream, 'sha256').hexdigest() != entry['sha256']:
                     raise RuntimeError(f'模型校验失败：{name}')
         if cuda:
+            configure_dlls()
             if hasattr(ort, 'preload_dlls'):
                 ort.preload_dlls()
             if 'CUDAExecutionProvider' not in ort.get_available_providers():
                 raise RuntimeError('未找到 CUDA。请安装 NVIDIA 驱动及 requirements.txt，禁止自动退回 CPU')
+        if cuda and 'swapper-fp32.onnx' not in manifest['files']:
+            raise RuntimeError('电脑 GPU 模式请先运行 .venv\\Scripts\\python.exe upgrade_precision.py，启用原始 FP32 模型')
         self.signature = hashlib.sha256((directory / 'manifest.json').read_bytes()).hexdigest()
         self.sessions = {}
-        for key, name in [('detect', 'det_10g.onnx'), ('identity', 'identity-fp16.onnx'),
-                          ('swap', 'swapper-fp16.onnx'), ('restore', 'gfpgan_1.4.onnx'),
+        for key, name in [('detect', 'det_10g.onnx'), ('identity', 'identity-fp32.onnx' if 'identity-fp32.onnx' in manifest['files'] else 'identity-fp16.onnx'),
+                          ('swap', 'swapper-fp32.onnx' if 'swapper-fp32.onnx' in manifest['files'] else 'swapper-fp16.onnx'), ('restore', 'gfpgan_1.4.onnx'),
                           ('parse', 'bisenet_resnet_34.onnx')]:
             options = ort.SessionOptions()
             options.intra_op_num_threads = 2
             options.inter_op_num_threads = 1
             options.enable_cpu_mem_arena = False
             options.enable_mem_pattern = False
-            memory_mb = {'detect': 384, 'identity': 512, 'swap': 1024, 'restore': 1536, 'parse': 768}[key]
+            memory_mb = {'detect': 384, 'identity': 768, 'swap': 1536, 'restore': 1536, 'parse': 768}[key]
             providers = [('CUDAExecutionProvider', {'gpu_mem_limit': memory_mb * 1024 * 1024,
                           'arena_extend_strategy': 'kSameAsRequested', 'cudnn_conv_algo_search': 'HEURISTIC',
                           'cudnn_conv_use_max_workspace': '0'})] if cuda else ['CPUExecutionProvider']
@@ -104,7 +108,7 @@ class Engine:
     def run(self, key, inputs):
         result = call(f'{key} 模型推理', self.sessions[key].run, None, inputs)[0]
         if not np.isfinite(result).all():
-            raise RuntimeError(f'{key} 输出无效')
+            raise RuntimeError(f'{key} 输出含 NaN/Inf；已拒绝保存无效换脸结果。请确认 PC FP32 模型与 CUDA/cuDNN 环境')
         return result
 
     def detect(self, image):

@@ -57,3 +57,9 @@
 旧版的“请检查显存、模型、FFmpeg 和空间”隐藏了实际异常，不能据此断定显存不足。新版手机提示包含失败阶段（检测/身份/swap/修复/分割/解码/合成）和错误类别；电脑终端打印完整 traceback，并保存至 `private/jobs/<任务编号>/error.log`。FFprobe、解码、编码、合成的原生错误分别保存在同目录的 `probe.log`、`decode.log`、`encode.log`、`mux.log`，只在运行到相应阶段时生成。日志留在自己的电脑，删除任务时一并删除。分享排错信息前请检查个人路径和元数据，勿分享配对密钥。
 
 更新时关闭电脑服务，从最新 `LocalFace-PC` 包中复制 `LocalFace/desktop` 内的源码覆盖旧目录同名文件，保留原 `.venv` 和 `private`；不需要重新运行 setup 或 prepare，不需要更新手机 APK。重启 `start-windows.bat` 后重新运行 3 秒预览，将电脑窗口末尾的 traceback 用于定位实际故障。此更新修复诊断信息缺失，不代表未取得日志的 GPU 故障已经解决。
+
+### PC FP32 精度与 cuDNN 子库更新
+
+本次用户日志中 FP16 换脸输出出现 NaN/Inf，可能与 GPU 半精度数值计算有关。电脑端现在使用官方原始 FP32 身份和换脸网络，手机仍使用原 FP16 资产。原始权重已由初次 prepare 缓存在 `private/cache`，不需重新下载。在旧版电脑目录覆盖最新源码后，关闭旧服务，执行 `.venv\Scripts\python.exe upgrade_precision.py`；它验证两个原始文件 SHA256，复制到 models，校验完成后原子更新清单。旧文件保留，不删除用户数据，建议额外预留约 1 GB 磁盘空间。原 FP16 清单的任务需删除并重新创建，不能沿用旧模型分段。首次全新 prepare 也会自动完成 FP32 准备。
+
+启动时自动将当前虚拟环境 NVIDIA 包内含 DLL 的目录加入进程 PATH，并持有 Windows DLL 搜索目录句柄，以便 cuDNN 延迟加载引擎子库。不再需要每次手动设置 PATH。若仍有 NaN/Inf，程序继续拒绝无效结果并记录错误，不把坏帧当作成功。FP32 是针对半精度数值问题的修复措施，本云端仅验证 CPU 有限输出，实际 1660 CUDA 效果与显存占用需现场复测。
