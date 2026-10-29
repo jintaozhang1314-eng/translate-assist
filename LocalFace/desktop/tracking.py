@@ -22,7 +22,7 @@ class TargetTracker:
         self.reason = 'no_face'
         self.thumbnail = None
 
-    def choose(self, faces, embedding, fps, image=None):
+    def choose(self, faces, embedding, fps, image=None, single_subject=False):
         cut = False
         if image is not None:
             import cv2
@@ -36,6 +36,17 @@ class TargetTracker:
         if not faces:
             self.reason = 'no_face'
             return None
+        if single_subject:
+            if len(faces) != 1:
+                self.reason = 'ambiguous'
+                return None
+            face = faces[0]
+            if self.anchor is None:
+                self.anchor = norm(embedding(face))
+            self.box = face['box'].copy()
+            self.misses = 0
+            self.reason = 'selected'
+            return face
         if self.anchor is None:
             area = lambda f: np.maximum(0, f['box'][2:]-f['box'][:2]).prod()
             ordered = sorted(faces, key=area, reverse=True)

@@ -103,7 +103,7 @@ class Engine:
             raise RuntimeError(f'{key} 输出含 NaN/Inf；已拒绝保存无效换脸结果。请确认 PC FP32 模型与 CUDA/cuDNN 环境')
         return result
 
-    def detect(self, image):
+    def detect(self, image, threshold=.65):
         h, w = image.shape[:2]
         scale = min(640 / w, 640 / h)
         small = cv2.resize(image, (max(1, int(w * scale)), max(1, int(h * scale))))
@@ -120,7 +120,7 @@ class Engine:
             distances = outputs[level + 3].reshape(-1, 4) * stride
             boxes = np.concatenate([centers - distances[:, :2], centers + distances[:, 2:]], 1) / scale
             points = (outputs[level + 6].reshape(-1, 5, 2) * stride + centers[:, None, :]) / scale
-            for index in np.where(scores > .65)[0]:
+            for index in np.where(scores > threshold)[0]:
                 box, pts = boxes[index], points[index]
                 box[[0, 2]] = np.clip(box[[0, 2]], 0, w)
                 box[[1, 3]] = np.clip(box[[1, 3]], 0, h)
@@ -152,8 +152,28 @@ class Engine:
         self.previous_points = None
         self.previous_box = None
 
+    def video_faces(self, image, single, fps):
+        faces = self.detect(image, .55 if single else .65)
+        if single and not faces and self.tracker.box is not None and self.tracker.misses < fps:
+            # Same 640x640 network input; magnify the recent region instead of increasing VRAM.
+            x1, y1, x2, y2 = self.tracker.box
+            cx, cy = (x1+x2)/2, (y1+y2)/2
+            side = max(x2-x1, y2-y1)*2.5
+            h, w = image.shape[:2]
+            left, top = max(0, int(cx-side/2)), max(0, int(cy-side/2))
+            right, bottom = min(w, int(cx+side/2)), min(h, int(cy+side/2))
+            if right-left > 16 and bottom-top > 16:
+                faces = self.detect(image[top:bottom, left:right], .55)
+                for detected in faces:
+                    detected['box'] += np.array([left, top, left, top], np.float32)
+                    detected['points'] += np.array([left, top], np.float32)
+        return faces
+
     def process(self, image, options):
-        face = self.tracker.choose(self.detect(image), lambda f: self.embedding(image, f), options["fps"] if "fps" in options else 5, image)
+        single = options.get('singleSubject', False)
+        fps = options.get('fps', 5)
+        faces = self.video_faces(image, single, fps)
+        face = self.tracker.choose(faces, lambda f: self.embedding(image, f), fps, image, single_subject=single)
         self.reference = self.tracker.anchor
         self.last_reason = self.tracker.reason
         if face is None:

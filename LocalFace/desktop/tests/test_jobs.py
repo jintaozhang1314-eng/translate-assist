@@ -208,3 +208,13 @@ def test_failure_reports_stage_but_keeps_raw_error_on_pc(tmp_path, capsys):
             assert 'CUDA out of memory' in capsys.readouterr().err
     finally:
         app.state.executor.shutdown(wait=True)
+
+
+def test_single_subject_server_default_is_saved_in_new_jobs(tmp_path):
+    app = create_app(Store(tmp_path), 'secret', lambda *args: None, single_subject=True)
+    with TestClient(app, client=('192.168.1.2', 123)) as client:
+        client.headers['Authorization'] = 'Bearer secret'
+        assert client.get('/v1/health').json()['singleSubjectMode'] is True
+        identifier = client.post('/v1/jobs', json={}).json()['id']
+        assert client.get('/v1/jobs/'+identifier).json()['options']['singleSubject'] is True
+        assert client.post('/v1/jobs', json={'singleSubject': 'yes'}).status_code == 400

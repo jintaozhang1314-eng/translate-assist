@@ -1,0 +1,32 @@
+{
+  "tests": 20,
+  "result": "passed",
+  "single_subject": true,
+  "cpu_reference": {
+    "scope": "CPU reference image and optional short video; not Windows CUDA or 1660 speed validation",
+    "provider": "CPUExecutionProvider",
+    "image_inference_seconds": 5.374119528001756,
+    "changed": true,
+    "pixel_difference": 2.015819549560547,
+    "models": [
+      "emap.bin",
+      "gfpgan_1.4.onnx",
+      "bisenet_resnet_34.onnx",
+      "det_10g.onnx",
+      "swapper-fp32.onnx",
+      "identity-fp32.onnx"
+    ],
+    "shape": [
+      231,
+      216,
+      3
+    ],
+    "video": {
+      "frames": 2,
+      "changed": 2,
+      "state": "done",
+      "duration_seconds": 0.4
+    }
+  },
+  "scope": "Explicit single-subject mode bypasses identity gating for exactly one detected face; multi/no-face still skip. ROI retry coordinate test and mode persistence test passed. Actual user 1464-frame clip and NVIDIA GPU not available for retest."
+}

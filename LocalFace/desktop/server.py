@@ -33,7 +33,7 @@ def local_address(host):
         return False
 
 
-def create_app(store, token, runner, provider='CUDAExecutionProvider'):
+def create_app(store, token, runner, provider='CUDAExecutionProvider', single_subject=False):
     executor = ThreadPoolExecutor(max_workers=1)
     guard = threading.RLock()
     active = {'id': None, 'pause': None}
@@ -82,11 +82,14 @@ def create_app(store, token, runner, provider='CUDAExecutionProvider'):
 
     @app.get('/v1/health')
     def health():
-        return dict(api=1, provider=provider, active=active['id'], maxSeconds=300)
+        return dict(api=1, provider=provider, active=active['id'], maxSeconds=300, singleSubjectMode=single_subject)
 
     @app.post('/v1/jobs')
     async def create(request: Request):
-        return store.create(await small_json(request))
+        options = await small_json(request)
+        if isinstance(options, dict):
+            options.setdefault('singleSubject', single_subject)
+        return store.create(options)
 
     @app.get('/v1/jobs/{identifier}')
     def status(identifier: str):
@@ -207,6 +210,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--bind', default='0.0.0.0')
     parser.add_argument('--port', type=int, default=8765)
+    parser.add_argument('--single-subject', action='store_true', help='Only for videos known to contain the same person throughout')
     args = parser.parse_args()
     for name in ('ffmpeg', 'ffprobe'):
         if not shutil.which(name):
@@ -217,7 +221,8 @@ def main():
     engine = Engine(HERE / 'private/models')
     token, fingerprint, key, cert = pairing(HERE / 'private')
     store = Store(HERE / 'private/jobs')
-    app = create_app(store, token, lambda s, i, p: process(s, i, engine, p))
+    app = create_app(store, token, lambda s, i, p: process(s, i, engine, p), single_subject=args.single_subject)
+    print("Video mode: " + ("SINGLE SUBJECT - identity gate disabled for a sole face; new jobs only" if args.single_subject else "strict identity tracking"), flush=True)
     print('\nLocalFace private PC ready. Keep these pairing details private:')
     try:
         for address in sorted(set(socket.gethostbyname_ex(socket.gethostname())[2])):

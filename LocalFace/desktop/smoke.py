@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--cache', type=Path, required=True)
     parser.add_argument('--photo', type=Path, required=True, help='Public reference image; never uploaded')
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--single-subject', action='store_true')
     parser.add_argument('--fp32', action='store_true', help='Use verified original PC FP32 models')
     parser.add_argument('--video', action='store_true', help='Also run a short actual neural video through checkpoints/FFmpeg')
     args = parser.parse_args()
@@ -64,7 +65,7 @@ def main():
         source, target = crop(faces[0]), crop(faces[-1])
         engine.source(source)
         start = time.monotonic()
-        output, changed = engine.process(target, dict(restore=True, strength=.5, semanticBlend=True, feather=6))
+        output, changed = engine.process(target, dict(restore=True, strength=.5, semanticBlend=True, feather=6, singleSubject=args.single_subject))
         assert changed and output.shape == target.shape
         difference = float(np.abs(output.astype('float32')-target).mean())
         assert difference > .5
@@ -79,7 +80,7 @@ def main():
             from jobs import Store
             from processor import process
             store = Store(directory / 'jobs')
-            identifier = store.create(dict(fps=5, preview=True))['id']
+            identifier = store.create(dict(fps=5, preview=True, singleSubject=args.single_subject))['id']
             job = store.directory(identifier)
             cv2.imwrite(str(directory / 'source.png'), source)
             cv2.imwrite(str(directory / 'target.png'), target)

@@ -42,3 +42,35 @@ def test_rejection_reasons():
     assert tracker.reason == 'no_face'
     assert tracker.choose([face([1, 0]), face([0, 1], 200)], lambda f: f['vector'], 15) is None
     assert tracker.reason == 'ambiguous'
+
+
+def test_single_subject_ignores_identity_variation_but_rejects_multiple_faces():
+    tracker = TargetTracker()
+    first = face([1, 0])
+    assert tracker.choose([first], lambda f: f['vector'], 15, single_subject=True) is first
+    def must_not_embed(candidate):
+        raise AssertionError('Single-subject continuation should not re-identify every frame')
+    for _ in range(1000):
+        candidate = face([-1, 0])
+        assert tracker.choose([candidate], must_not_embed, 15, single_subject=True) is candidate
+    assert tracker.choose([first, face([0, 1], 200)], must_not_embed, 15, single_subject=True) is None
+    assert tracker.reason == 'ambiguous'
+
+
+def test_roi_redetection_preserves_screen_coordinates_without_larger_input():
+    from engine import Engine
+    engine = Engine.__new__(Engine)
+    engine.tracker = TargetTracker([1, 0])
+    engine.tracker.box = np.array([100, 100, 200, 200], np.float32)
+    calls = []
+    def detect(image, threshold=.65):
+        calls.append((image.shape, threshold))
+        if len(calls) == 1:
+            return []
+        return [{'box': np.array([10, 10, 50, 50], np.float32), 'points': np.ones((5,2), np.float32)*20}]
+    engine.detect = detect
+    found = engine.video_faces(np.zeros((400,400,3), np.uint8), True, 15)
+    assert len(calls) == 2
+    assert calls[1] == ((250,250,3), .55)
+    assert np.array_equal(found[0]['box'], [35,35,75,75])
+    assert np.all(found[0]['points'] == 45)

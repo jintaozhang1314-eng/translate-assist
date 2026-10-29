@@ -30,8 +30,8 @@ def atomic_json(path, value):
 def validate_options(value):
     if not isinstance(value, dict):
         raise ValueError('参数格式错误')
-    result = {**dict(fps=10, restore=True, strength=.5, semanticBlend=True, audio=True, feather=6, preview=False), **value}
-    if set(result) != {'fps', 'restore', 'strength', 'semanticBlend', 'audio', 'feather', 'preview'}:
+    result = {**dict(fps=10, restore=True, strength=.5, semanticBlend=True, audio=True, feather=6, preview=False, singleSubject=False), **value}
+    if set(result) != {'fps', 'restore', 'strength', 'semanticBlend', 'audio', 'feather', 'preview', 'singleSubject'}:
         raise ValueError('未知处理参数')
     if type(result['fps']) is not int or result['fps'] not in (5, 10, 15):
         raise ValueError('帧率仅支持 5 / 10 / 15')
@@ -39,7 +39,7 @@ def validate_options(value):
         raise ValueError('融合柔和度错误')
     if type(result['strength']) not in (int, float) or not 0 <= result['strength'] <= 1:
         raise ValueError('修复强度错误')
-    if any(type(result[key]) is not bool for key in ['restore', 'semanticBlend', 'audio', 'preview']):
+    if any(type(result[key]) is not bool for key in ['restore', 'semanticBlend', 'audio', 'preview', 'singleSubject']):
         raise ValueError('开关参数错误')
     return result
 
