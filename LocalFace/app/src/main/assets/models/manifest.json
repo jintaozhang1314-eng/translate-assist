@@ -5,6 +5,14 @@
       "url": "https://github.com/deepinsight/insightface/releases/download/model-zoo/inswapper_128.onnx",
       "sha256": "e4a3f08c753cb72d04e10aa0f7dbe3deebbf39567d4ead6dce08e98aa49e16af"
     },
+    "gfpgan_1.4.onnx": {
+      "url": "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/gfpgan_1.4.onnx",
+      "sha256": "accc4757b26bdb89b32b4d3500d4f79c9dff97c1dd7c7104bf9dcb95e3311385"
+    },
+    "bisenet_resnet_34.onnx": {
+      "url": "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/bisenet_resnet_34.onnx",
+      "sha256": "4a0b8c958a3c938913bd06a8365dbb3c8761afba6ecbf0d14b3b1f77eb230c96"
+    },
     "buffalo_l.zip": {
       "url": "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip",
       "sha256": "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f"
@@ -22,6 +30,14 @@
     "emap.bin": {
       "sha256": "370af5bf707dafdbea8a40448d697d9697610bd223ecf92887af9c9cc7055ac8",
       "bytes": 1048576
+    },
+    "gfpgan_1.4.onnx": {
+      "sha256": "accc4757b26bdb89b32b4d3500d4f79c9dff97c1dd7c7104bf9dcb95e3311385",
+      "bytes": 340299087
+    },
+    "bisenet_resnet_34.onnx": {
+      "sha256": "4a0b8c958a3c938913bd06a8365dbb3c8761afba6ecbf0d14b3b1f77eb230c96",
+      "bytes": 93632546
     }
   }
 }

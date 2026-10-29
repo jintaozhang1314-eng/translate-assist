@@ -7,7 +7,7 @@ import onnxruntime as ort
 root=Path(__file__).resolve().parents[1]/'app/src/main/assets/models'
 parser=argparse.ArgumentParser();parser.add_argument('--reference-cache',type=Path);args=parser.parse_args()
 report={'runtime':ort.__version__,'provider':'CPUExecutionProvider'}
-options=ort.SessionOptions();options.intra_op_num_threads=2;options.inter_op_num_threads=1
+options=ort.SessionOptions();options.intra_op_num_threads=2;options.inter_op_num_threads=1;options.enable_cpu_mem_arena=False
 rng=np.random.default_rng(42)
 encoder=ort.InferenceSession(str(root/'identity-fp16.onnx'),options,providers=['CPUExecutionProvider'])
 print('Encoder',[(i.name,i.shape,i.type) for i in encoder.get_inputs()],flush=True)
@@ -41,5 +41,17 @@ if args.reference_cache:
  report['fp16_swap_mean_absolute_error']=float(np.abs(expected-output).mean())
  assert report['fp16_swap_mean_absolute_error']<.02
  del reference
+# Real restoration and semantic-fusion networks, with their production normalization.
+for name in ['gfpgan_1.4.onnx','bisenet_resnet_34.onnx']:
+ session=ort.InferenceSession(str(root/name),options,providers=['CPUExecutionProvider'])
+ pixels=rng.uniform(0,1,(1,3,512,512)).astype('float32')
+ if name.startswith('gfpgan'): model_input=pixels*2-1
+ else: model_input=(pixels-np.array([.485,.456,.406],dtype='float32')[None,:,None,None])/np.array([.229,.224,.225],dtype='float32')[None,:,None,None]
+ start=time.monotonic();result=session.run(None,{'input':model_input})[0]
+ assert np.isfinite(result).all()
+ if name.startswith('gfpgan'): assert result.shape==(1,3,512,512)
+ else: assert result.shape==(1,19,512,512)
+ report[name]={'shape':list(result.shape),'finite':True,'cpu_seconds':time.monotonic()-start,'sha256':hashlib.sha256((root/name).read_bytes()).hexdigest()}
+ del session,result
 path=Path(__file__).resolve().parents[1]/'validation/model-smoke.json';path.parent.mkdir(exist_ok=True);path.write_text(json.dumps(report,indent=2)+'\n')
 print(json.dumps(report,indent=2),flush=True)

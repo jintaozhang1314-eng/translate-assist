@@ -49,6 +49,6 @@ GitHub Actions 在 push / PR 时运行相同构建、单元测试与 Lint；成�
 
 验收结果及未验证项目见 [DELIVERY.md](DELIVERY.md)。
 
-## LocalFace 独立原型
+## LocalFace 本地增强版
 
-[LocalFace/](LocalFace/README.md) 已加入约 400 MB 预算的本地神经换脸研究版（模型随 APK，arm64 / Android 10+），与翻译助手独立构建。GitHub Actions 选择 **LocalFace APK**，成功后下载 **LocalFace-debug-APK**。权重限非商用研究；128×128 面部生成、无音轨及未真机验收等限制详见其 README。
+[LocalFace/](LocalFace/README.md) 包含本地换脸、人脸修复、分割融合及 5 分钟输入支持，与翻译助手独立构建。提供误检容错跟踪、短预览、参数调整、分段继续及 AAC 原音保留。模型约 800 MB，APK 约 825 MB；权重含非商用研究限制，ARM64 真机效果与性能仍需验收。使用与构建见子目录 README。

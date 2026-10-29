@@ -30,3 +30,16 @@ InsightFace **code** is MIT-licensed; this does not remove the separate restrict
 - The application has no Internet permission. Weight downloads happen on the build machine only; user photos/videos are processed on the device.
 
 Always keep the visible AI FACE SWAP / RESEARCH output mark when evaluating this build. The application does not claim authentic footage or guarantee identity, expression, contour, occlusion, or temporal accuracy.
+
+## Added face restoration and semantic fusion (0.3-enhanced)
+
+- **GFPGAN 1.4**, TencentARC: 512×512 face restoration. The upstream GFPGAN license is Apache-2.0 except listed third-party components; the full upstream notice is bundled at `assets/licenses/GFPGAN-LICENSE`.
+  - Upstream: https://github.com/TencentARC/GFPGAN
+  - ONNX distribution: https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/gfpgan_1.4.onnx
+  - Published CRC32: `5a6c6364`; pinned SHA-256: `accc4757b26bdb89b32b4d3500d4f79c9dff97c1dd7c7104bf9dcb95e3311385`.
+- **BiSeNet ResNet-34**, face-parsing project by Yakhyokhuja Valikhujaev: 19-class facial semantic segmentation for masking and fusion. Upstream code is MIT; its full notice is bundled at `assets/licenses/face-parser-LICENSE`.
+  - Upstream: https://github.com/yakhyo/face-parsing
+  - ONNX distribution: https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/bisenet_resnet_34.onnx
+  - Published CRC32: `35d17a50`; pinned SHA-256: `4a0b8c958a3c938913bd06a8365dbb3c8761afba6ecbf0d14b3b1f77eb230c96`.
+
+The ONNX sources and model-specific metadata were inspected in FaceFusion commit `decc6c9d8f8e014878624452c6e8fe208726b4ec`. This project independently implements its inference and compositing pipeline; it does not copy FaceFusion application code. The added models remain FP32, preserving their numerical precision. These additional licenses do not remove InsightFace's non-commercial-research restriction on the complete package. Model licensing is not a guarantee of visual accuracy, occlusion handling or identity preservation.

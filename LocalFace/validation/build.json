@@ -1,16 +1,44 @@
 {
   "date_client": "2026-10-29",
-  "version": "0.2-neural",
-  "apk_bytes": 389725643,
-  "apk_sha256": "db763a4a9c2ee8ccea9690d6d43d2878e698af289d335856e658dbe847fbd204",
-  "max_apk_bytes": 400000000,
+  "version": "0.3-enhanced",
+  "apk_bytes": 823862921,
+  "apk_sha256": "d9234df15b5a0676e8fc5cc89085d7a590e35220d960517c5056468185000d23",
+  "max_apk_bytes": 2000000000,
   "abi": "arm64-v8a",
   "min_android_api": 29,
-  "build": "assembleDebug passed",
-  "signature": "apksigner verify passed, v2",
+  "max_input_duration_ms": 300000,
+  "checkpoint_input_seconds": 2,
+  "output_fps_choices": [
+    5,
+    10,
+    15
+  ],
+  "build": "assembleDebug and lintDebug passed",
+  "signature": "apksigner verify passed, APK Signature Scheme v2",
   "unit_tests": [
     {
       "name": "com.localface.FaceMathTest",
+      "tests": "6",
+      "failures": "0",
+      "errors": "0",
+      "skipped": "0"
+    },
+    {
+      "name": "com.localface.VideoPlanTest",
+      "tests": "6",
+      "failures": "0",
+      "errors": "0",
+      "skipped": "0"
+    },
+    {
+      "name": "com.localface.FusionMathTest",
+      "tests": "4",
+      "failures": "0",
+      "errors": "0",
+      "skipped": "0"
+    },
+    {
+      "name": "com.localface.FaceTargetTrackerTest",
       "tests": "6",
       "failures": "0",
       "errors": "0",
@@ -20,11 +48,23 @@
   "lint_issues": [
     {
       "severity": "Warning",
+      "id": "UseSwitchCompatOrMaterialCode"
+    },
+    {
+      "severity": "Warning",
+      "id": "UseSwitchCompatOrMaterialCode"
+    },
+    {
+      "severity": "Warning",
+      "id": "UseSwitchCompatOrMaterialCode"
+    },
+    {
+      "severity": "Warning",
       "id": "ChromeOsAbiSupport"
     },
     {
       "severity": "Warning",
-      "id": "SetTextI18n"
+      "id": "UsableSpace"
     },
     {
       "severity": "Warning",
@@ -41,8 +81,18 @@
   ],
   "bundled_models": [
     {
+      "path": "assets/models/bisenet_resnet_34.onnx",
+      "bytes": 93632546,
+      "stored": true
+    },
+    {
       "path": "assets/models/emap.bin",
       "bytes": 1048576,
+      "stored": true
+    },
+    {
+      "path": "assets/models/gfpgan_1.4.onnx",
+      "bytes": 340299087,
       "stored": true
     },
     {
@@ -52,7 +102,7 @@
     },
     {
       "path": "assets/models/manifest.json",
-      "bytes": 970,
+      "bytes": 1724,
       "stored": false
     },
     {
@@ -66,6 +116,7 @@
     "lib/arm64-v8a/libonnxruntime.so",
     "lib/arm64-v8a/libonnxruntime4j_jni.so"
   ],
-  "android_device_validation": "Not performed: no connected ARM64 Android device",
-  "remote_ci": "Not verified; workflow configured"
+  "android_device_validation": "Three codec/checkpoint tests passed on Android 35 x86_64 software emulator, including actual 300-second/1500-frame muxed output, AAC and recovery. Full ARM64 5-minute neural processing not tested.",
+  "publication": "Prepared for push to main and GitHub Actions; remote Actions API returned Forbidden, so remote build/artifact completion is not confirmed.",
+  "exported_apk": "/workspace/LocalFace-0.3-enhanced-arm64.apk"
 }

@@ -1,0 +1,7 @@
+{
+  "scope": "Cloud CPU reference still image only, not Android/video acceptance",
+  "source": "https://raw.githubusercontent.com/nttstar/insightface-resources/master/images/t1.jpg",
+  "semantic_mask_fraction": 0.28401947021484375,
+  "changed_mean_absolute_pixel_difference": 4.181723117828369,
+  "gfpgan_strength": 0.5
+}

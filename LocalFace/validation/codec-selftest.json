@@ -1,0 +1,54 @@
+{
+  "tests": [
+    {
+      "test": "egl_encode_and_five_minute_assembly",
+      "passed": true
+    },
+    {
+      "test": "aac_audio_is_retained",
+      "passed": true
+    },
+    {
+      "test": "checkpoint_resumes_and_rejects_corrupted_chunk",
+      "passed": true
+    }
+  ],
+  "failures": 0,
+  "scope": "Synthetic codec, 5-minute muxing, AAC and checkpoint only; no ARM64 or neural inference tested",
+  "status": "passed",
+  "device": "Android 35 x86_64 software emulator",
+  "harness": "Copies of production codec/checkpoint components; neural models not loaded",
+  "five_minute_probe": {
+    "programs": [],
+    "stream_groups": [],
+    "streams": [
+      {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "avg_frame_rate": "5/1",
+        "nb_read_frames": "1500"
+      }
+    ],
+    "format": {
+      "duration": "300.000000",
+      "size": "111998"
+    }
+  },
+  "aac_probe": {
+    "programs": [],
+    "stream_groups": [],
+    "streams": [
+      {
+        "codec_name": "h264",
+        "codec_type": "video"
+      },
+      {
+        "codec_name": "aac",
+        "codec_type": "audio"
+      }
+    ],
+    "format": {
+      "duration": "2.048000"
+    }
+  }
+}

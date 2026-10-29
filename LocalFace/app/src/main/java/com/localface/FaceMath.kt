@@ -6,8 +6,8 @@ import kotlin.math.sqrt
 object FaceMath {
     private val template = floatArrayOf(38.2946f,51.6963f,73.5318f,51.5014f,56.0252f,71.7366f,41.5493f,92.3655f,70.7299f,92.2041f)
     fun alignment(points: FloatArray, size: Int): FloatArray {
-        require(points.size == 10 && (size == 112 || size == 128))
-        val target=template.copyOf()
+        require(points.size == 10 && size in listOf(112,128,512) && points.all { it.isFinite() })
+        val target=if(size==512) floatArrayOf(.37691676f,.46864664f,.62285697f,.46912813f,.50123859f,.61331904f,.39308822f,.72541100f,.61150205f,.72490465f).map { it*512 }.toFloatArray() else template.copyOf()
         if(size==128) for(i in 0..4) target[i*2]+=8f
         val x=(0..4).sumOf { points[it*2].toDouble() }/5
         val y=(0..4).sumOf { points[it*2+1].toDouble() }/5

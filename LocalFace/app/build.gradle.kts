@@ -8,8 +8,9 @@ android {
         applicationId="com.localface"
         minSdk=29
         targetSdk=35
-        versionCode=2
-        versionName="0.2-neural"
+        versionCode=3
+        versionName="0.3-enhanced"
+        testInstrumentationRunner="com.localface.CodecSelfTest"
         ndk { abiFilters += "arm64-v8a" }
     }
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
@@ -21,6 +22,7 @@ dependencies {
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
 val verifyModels by tasks.registering {
     doLast {
