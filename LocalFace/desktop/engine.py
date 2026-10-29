@@ -6,6 +6,7 @@ import time
 import cv2
 import numpy as np
 import onnxruntime as ort
+from diagnostics import call
 
 ARC = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
                 [41.5493, 92.3655], [70.7299, 92.2041]], np.float32)
@@ -101,7 +102,7 @@ class Engine:
         self.previous_box = None
 
     def run(self, key, inputs):
-        result = self.sessions[key].run(None, inputs)[0]
+        result = call(f'{key} 模型推理', self.sessions[key].run, None, inputs)[0]
         if not np.isfinite(result).all():
             raise RuntimeError(f'{key} 输出无效')
         return result
@@ -113,7 +114,7 @@ class Engine:
         padded = np.zeros((640, 640, 3), np.uint8)
         padded[:small.shape[0], :small.shape[1]] = small
         session = self.sessions['detect']
-        outputs = session.run(None, {session.get_inputs()[0].name: cv2.dnn.blobFromImage(
+        outputs = call('detect 人脸检测模型', session.run, None, {session.get_inputs()[0].name: cv2.dnn.blobFromImage(
             padded, 1 / 128, (640, 640), (127.5, 127.5, 127.5), swapRB=True)})
         faces = []
         for level, stride in enumerate([8, 16, 32]):

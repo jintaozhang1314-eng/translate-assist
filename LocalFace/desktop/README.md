@@ -51,3 +51,9 @@
 测试覆盖认证、拒绝公网和 Origin、上传断点与完整性、参数/体积限制、持久证书、多脸身份选择、分段损坏与重启恢复，以及实际 FFmpeg 的 2.2 秒视频分段暂停续跑、帧数和 AAC 音轨保留。`smoke.py` 仅在明确开发测试时使用 CPU 跑真实五网络参考图片，不是生产回退路径；GPU 速度和 Windows 安装仍需在你的电脑验收。
 
 本次云端验证：APK 构建/签名/静态检查、23 项 Android JVM 测试、11 项电脑端测试通过；真实五网络 CPU 参考图片和 0.4 秒/2 帧神经视频处理通过。另提供 `PcNetworkSelfTest`，复用轻量 `codec-test-app`（`-PcodecTests=true -PnetworkTestRunner=com.localface.PcNetworkSelfTest`）验证手机证书校验、配对、续传、下载和默认 TLS 限制；本次 Android 软件模拟器的包管理服务崩溃，测试 APK 未安装成功，**未将这些 Android 联调检查计为通过**。详细范围见 [验证记录](../validation/pc-build.json)。
+
+### 处理失败诊断更新
+
+旧版的“请检查显存、模型、FFmpeg 和空间”隐藏了实际异常，不能据此断定显存不足。新版手机提示包含失败阶段（检测/身份/swap/修复/分割/解码/合成）和错误类别；电脑终端打印完整 traceback，并保存至 `private/jobs/<任务编号>/error.log`。FFprobe、解码、编码、合成的原生错误分别保存在同目录的 `probe.log`、`decode.log`、`encode.log`、`mux.log`，只在运行到相应阶段时生成。日志留在自己的电脑，删除任务时一并删除。分享排错信息前请检查个人路径和元数据，勿分享配对密钥。
+
+更新时关闭电脑服务，从最新 `LocalFace-PC` 包中复制 `LocalFace/desktop` 内的源码覆盖旧目录同名文件，保留原 `.venv` 和 `private`；不需要重新运行 setup 或 prepare，不需要更新手机 APK。重启 `start-windows.bat` 后重新运行 3 秒预览，将电脑窗口末尾的 traceback 用于定位实际故障。此更新修复诊断信息缺失，不代表未取得日志的 GPU 故障已经解决。

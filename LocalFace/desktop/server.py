@@ -1,5 +1,7 @@
 """Private HTTPS API. No telemetry, external inference calls, redirects or browser UI."""
 import argparse
+import sys
+import traceback
 import asyncio
 from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +19,7 @@ import threading
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from jobs import Store, CHUNK_UPLOAD, atomic_json, digest
+from diagnostics import ProcessingError
 
 HERE = Path(__file__).resolve().parent
 
@@ -128,8 +131,15 @@ def create_app(store, token, runner, provider='CUDAExecutionProvider'):
                 try:
                     runner(store, identifier, pause)
                 except Exception as error:
-                    # Do not return raw native errors, paths or user metadata to clients.
-                    message = str(error) if isinstance(error, ValueError) else '处理失败；请检查显存、模型、FFmpeg 和空间。已完成分段保留，可暂停其他 GPU 程序后重试'
+                    # Detailed exceptions stay on the private computer, never in API responses.
+                    details = traceback.format_exc()
+                    try:
+                        (store.directory(identifier) / 'error.log').write_text(details, encoding='utf-8')
+                    except OSError:
+                        pass
+                    print(f'LocalFace task {identifier} failed. Private traceback follows:', file=sys.stderr, flush=True)
+                    print(details, file=sys.stderr, flush=True)
+                    message = str(error) if isinstance(error, (ValueError, ProcessingError)) else str(ProcessingError('任务处理', error))
                     store.patch(identifier, state='failed', message=message)
                 finally:
                     with guard:

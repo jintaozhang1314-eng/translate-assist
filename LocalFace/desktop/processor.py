@@ -10,6 +10,7 @@ os.environ.setdefault('OPENCV_IO_MAX_IMAGE_PIXELS', '25000000')
 import cv2
 import numpy as np
 from jobs import atomic_json, digest
+from diagnostics import call, ProcessingError
 
 FORMATS = 'mov,matroska,webm,avi'
 
@@ -17,7 +18,9 @@ FORMATS = 'mov,matroska,webm,avi'
 def probe(path):
     result = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe',
                              '-format_whitelist', FORMATS, '-show_format', '-show_streams', '-of', 'json', str(path)],
-                            capture_output=True, timeout=30, check=True)
+                            capture_output=True, timeout=30)
+    (Path(path).parent / 'probe.log').write_bytes(result.stderr)
+    result.check_returncode()
     data = json.loads(result.stdout)
     stream = next((s for s in data['streams'] if s['codec_type'] == 'video'), None)
     if stream is None:
@@ -36,11 +39,17 @@ def probe(path):
     return min(duration, 300), max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
 
 
-def run_checked(command, timeout=300):
+def run_checked(command, timeout=300, log_path=None):
     # Native messages are not returned through the API: paths and metadata stay local.
-    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+    with open(log_path or os.devnull, 'ab') as log:
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=log, timeout=timeout)
     if result.returncode:
         raise RuntimeError('视频编解码失败；请检查 FFmpeg 安装、素材格式和可用空间')
+
+
+def spawn(command, log_path, **kwargs):
+    with open(log_path, 'ab') as log:
+        return subprocess.Popen(command, stderr=log, **kwargs)
 
 
 def process(store, identifier, engine, pause):
@@ -51,7 +60,7 @@ def process(store, identifier, engine, pause):
     if value.get('model_signature', signature) != signature:
         raise ValueError('模型版本已更改，请删除旧任务后重新处理')
     store.patch(identifier, model_signature=signature)
-    duration, width, height = probe(directory / 'video.bin')
+    duration, width, height = call('视频信息读取（FFprobe）', probe, directory / 'video.bin')
     if options['preview']:
         duration = min(duration, 3)
     fps = options['fps']
@@ -64,7 +73,7 @@ def process(store, identifier, engine, pause):
         raise ValueError('照片无法读取，请选择 JPEG 或 PNG')
     if max(photo.shape[:2]) > 1600:
         photo = cv2.resize(photo, None, fx=1600 / max(photo.shape[:2]), fy=1600 / max(photo.shape[:2]))
-    engine.source(photo, value['reference'])
+    call('照片人脸检测 / 身份提取', engine.source, photo, value['reference'])
     started = time.monotonic()
     initial = start
     store.patch(identifier, state='running', message='GPU 换脸 / 修复 / 融合中', total=total)
@@ -76,16 +85,22 @@ def process(store, identifier, engine, pause):
         count = end - first
         temp = directory / 'encoding.mp4'
         # Exact frame count, relative timestamps per independently seekable 2-second chunk.
-        decoder = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-threads', '2',
+        decoder = spawn(['ffmpeg', '-v', 'error', '-nostdin', '-threads', '2',
             '-ss', str(first / fps), '-protocol_whitelist', 'file,pipe', '-format_whitelist', FORMATS,
             '-i', str(directory / 'video.bin'), '-an', '-vf',
             f'fps={fps},scale={width}:{height},tpad=stop_mode=clone:stop_duration=1',
             '-frames:v', str(count), '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-threads', '2', 'pipe:1'],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        encoder = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24',
-            '-s', f'{width}x{height}', '-r', str(fps), '-i', 'pipe:0', '-an', '-c:v', 'libx264', '-preset', 'fast',
-            '-crf', '19', '-pix_fmt', 'yuv420p', '-threads', '2', '-movflags', '+faststart', str(temp)],
-            stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            stdout=subprocess.PIPE, log_path=directory / 'decode.log')
+        try:
+            encoder = spawn(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24',
+                '-s', f'{width}x{height}', '-r', str(fps), '-i', 'pipe:0', '-an', '-c:v', 'libx264', '-preset', 'fast',
+                '-crf', '19', '-pix_fmt', 'yuv420p', '-threads', '2', '-movflags', '+faststart', str(temp)],
+                stdin=subprocess.PIPE, log_path=directory / 'encode.log', stdout=subprocess.DEVNULL)
+        except Exception:
+            decoder.kill()
+            decoder.wait()
+            decoder.stdout.close()
+            raise
         changed = 0
         try:
             for index in range(count):
@@ -94,13 +109,13 @@ def process(store, identifier, engine, pause):
                     return
                 data = decoder.stdout.read(width * height * 3)
                 if len(data) != width * height * 3:
-                    raise RuntimeError('视频解码提前结束')
+                    raise ProcessingError('视频解码（见 decode.log）', RuntimeError('视频解码提前结束'))
                 image = np.frombuffer(data, np.uint8).reshape(height, width, 3).copy()
-                image, did_change = engine.process(image, options)
+                image, did_change = call(f'第 {first+index+1} 帧人脸检测 / 换脸 / 增强', engine.process, image, options)
                 changed += int(did_change)
                 cv2.putText(image, 'AI FACE EDIT', (12, height - 16), cv2.FONT_HERSHEY_SIMPLEX,
                             .55, (255, 255, 255), 2, cv2.LINE_AA)
-                encoder.stdin.write(image.tobytes())
+                call('视频帧编码（见 encode.log）', encoder.stdin.write, image.tobytes())
                 done = first + index + 1
                 seconds = max(.001, time.monotonic() - started)
                 rate = (done - initial) / seconds
@@ -108,7 +123,7 @@ def process(store, identifier, engine, pause):
                             message=f'GPU 处理中 {done}/{total} 帧，{rate:.2f} 帧/秒，预计剩余 {int((total-done)/rate)} 秒')
             encoder.stdin.close()
             if encoder.wait(timeout=60) != 0 or decoder.wait(timeout=30) != 0:
-                raise RuntimeError('视频分段编码失败')
+                raise ProcessingError('视频分段编码（见 decode/encode.log）', RuntimeError('视频分段编码失败'))
         finally:
             for process_ in (decoder, encoder):
                 if process_.poll() is None:
@@ -116,7 +131,10 @@ def process(store, identifier, engine, pause):
                 process_.wait()
             decoder.stdout.close()
             if not encoder.stdin.closed:
-                encoder.stdin.close()
+                try:
+                    encoder.stdin.close()
+                except OSError:
+                    pass
         value = store.get(identifier)
         chunk = directory / f'chunk-{len(value["chunks"]):05}.mp4'
         os.replace(temp, chunk)
@@ -139,7 +157,7 @@ def process(store, identifier, engine, pause):
     else:
         command += ['-map', '0:v:0', '-an']
     command += ['-c:v', 'copy', '-t', str(total / fps), '-movflags', '+faststart', str(directory / 'result.tmp.mp4')]
-    run_checked(command)
+    call('成品合并 / 音轨处理（见 mux.log）', lambda: run_checked(command, log_path=directory / 'mux.log'))
     os.replace(directory / 'result.tmp.mp4', directory / 'result.mp4')
     store.patch(identifier, state='done', progress=100,
                 message=f'完成：{value["changed"]}/{total} 帧换脸；可下载结果。素材保留至手动删除任务')

@@ -176,3 +176,35 @@ def test_real_https_certificate_and_auth(tmp_path):
         thread.join(timeout=5)
         listener.close()
         app.state.executor.shutdown(wait=True)
+
+
+def test_failure_reports_stage_but_keeps_raw_error_on_pc(tmp_path, capsys):
+    from diagnostics import call
+    store = Store(tmp_path)
+    def fail(*args):
+        def inference():
+            raise RuntimeError('CUDA out of memory; private media C:/Users/example/photo.bin')
+        call('swap 模型推理', inference)
+    app = create_app(store, 'test-key', fail)
+    try:
+        with TestClient(app, client=('192.168.1.2', 123)) as client:
+            client.headers['Authorization'] = 'Bearer test-key'
+            identifier = client.post('/v1/jobs', json={}).json()['id']
+            base = '/v1/jobs/' + identifier
+            for kind in ('photo', 'video'):
+                client.put(base + '/' + kind, content=b'input')
+            sha = hashlib.sha256(b'input').hexdigest()
+            assert client.post(base + '/start', json={'photo': sha, 'video': sha}).status_code == 200
+            for _ in range(100):
+                value = client.get(base).json()
+                if value['state'] == 'failed':
+                    break
+                time.sleep(.01)
+            assert value['state'] == 'failed'
+            assert 'swap 模型推理' in value['message']
+            assert '显存' in value['message']
+            assert 'C:/Users' not in value['message']
+            assert 'private media' in (store.directory(identifier) / 'error.log').read_text()
+            assert 'CUDA out of memory' in capsys.readouterr().err
+    finally:
+        app.state.executor.shutdown(wait=True)

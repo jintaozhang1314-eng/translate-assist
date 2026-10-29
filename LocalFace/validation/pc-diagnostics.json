@@ -1,0 +1,33 @@
+{
+  "change": "Preserve private native errors and report processing stage; no unverified GPU root-cause claim",
+  "desktop_tests": 12,
+  "desktop_tests_result": "passed",
+  "neural_cpu_smoke": {
+    "scope": "CPU reference image and optional short video; not Windows CUDA or 1660 speed validation",
+    "provider": "CPUExecutionProvider",
+    "image_inference_seconds": 5.940220607997617,
+    "changed": true,
+    "pixel_difference": 2.015078067779541,
+    "models": [
+      "swapper-fp16.onnx",
+      "identity-fp16.onnx",
+      "emap.bin",
+      "gfpgan_1.4.onnx",
+      "bisenet_resnet_34.onnx",
+      "det_10g.onnx"
+    ],
+    "shape": [
+      231,
+      216,
+      3
+    ],
+    "video": {
+      "frames": 2,
+      "changed": 2,
+      "state": "done",
+      "duration_seconds": 0.4
+    }
+  },
+  "windows_cuda": "Not available here; actual user failure remains undiagnosed until updated error log is collected",
+  "update": "Replace desktop source files only; preserve .venv and private; no model/phone update required"
+}
