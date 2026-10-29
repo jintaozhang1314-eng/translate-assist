@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 import math
 import os
 from pathlib import Path
@@ -81,6 +82,7 @@ def process(store, identifier, engine, pause):
         if pause.is_set():
             store.patch(identifier, state='paused', message='已暂停；已完成分段保留')
             return
+        value = store.get(identifier)
         end = min(total, first + fps * 2)
         count = end - first
         temp = directory / 'encoding.mp4'
@@ -102,6 +104,7 @@ def process(store, identifier, engine, pause):
             decoder.stdout.close()
             raise
         changed = 0
+        skips = Counter()
         try:
             for index in range(count):
                 if pause.is_set():
@@ -113,6 +116,8 @@ def process(store, identifier, engine, pause):
                 image = np.frombuffer(data, np.uint8).reshape(height, width, 3).copy()
                 image, did_change = call(f'第 {first+index+1} 帧人脸检测 / 换脸 / 增强', engine.process, image, options)
                 changed += int(did_change)
+                if not did_change:
+                    skips[getattr(engine, "last_reason", "unknown")] += 1
                 cv2.putText(image, 'AI FACE EDIT', (12, height - 16), cv2.FONT_HERSHEY_SIMPLEX,
                             .55, (255, 255, 255), 2, cv2.LINE_AA)
                 call('视频帧编码（见 encode.log）', encoder.stdin.write, image.tobytes())
@@ -120,7 +125,7 @@ def process(store, identifier, engine, pause):
                 seconds = max(.001, time.monotonic() - started)
                 rate = (done - initial) / seconds
                 store.patch(identifier, progress=int(done * 95 / total),
-                            message=f'GPU 处理中 {done}/{total} 帧，{rate:.2f} 帧/秒，预计剩余 {int((total-done)/rate)} 秒')
+                            message=f'GPU 处理中 {done}/{total} 帧，累计换脸 {value["changed"]+changed} 帧，{rate:.2f} 帧/秒；本段跳过：未检出 {skips["no_face"]}、身份 {skips["identity"]}、多人 {skips["ambiguous"]}、遮罩 {skips["mask"]}；预计剩余 {int((total-done)/rate)} 秒')
             encoder.stdin.close()
             if encoder.wait(timeout=60) != 0 or decoder.wait(timeout=30) != 0:
                 raise ProcessingError('视频分段编码（见 decode/encode.log）', RuntimeError('视频分段编码失败'))
@@ -140,10 +145,11 @@ def process(store, identifier, engine, pause):
         os.replace(temp, chunk)
         record = dict(start=first, end=end, sha256=digest(chunk))
         store.patch(identifier, chunks=value['chunks'] + [record], frames=end, changed=value['changed'] + changed,
+                    skip_counts=dict(Counter(value.get('skip_counts', {}))+skips),
                     reference=engine.reference.tolist() if engine.reference is not None else None)
     value = store.get(identifier)
     if value['changed'] == 0:
-        raise ValueError('未识别到可稳定替换的人脸；请检查视频主体是否清晰')
+        raise ValueError(f'未识别到可稳定替换的人脸；跳过统计：{value.get("skip_counts", {})}')
     if pause.is_set():
         store.patch(identifier, state='paused', message='分段已保存，继续即可合成成品')
         return
@@ -159,5 +165,13 @@ def process(store, identifier, engine, pause):
     command += ['-c:v', 'copy', '-t', str(total / fps), '-movflags', '+faststart', str(directory / 'result.tmp.mp4')]
     call('成品合并 / 音轨处理（见 mux.log）', lambda: run_checked(command, log_path=directory / 'mux.log'))
     os.replace(directory / 'result.tmp.mp4', directory / 'result.mp4')
+    labels = {'no_face': '未检测到人脸', 'identity': '身份匹配不足', 'ambiguous': '多人或身份不确定', 'mask': '融合遮罩不足', 'unknown': '其他'}
+    summary = '；'.join(f'{labels.get(key, key)} {count} 帧' for key, count in value.get('skip_counts', {}).items())
+    unrecorded = total-value['changed']-sum(value.get('skip_counts', {}).values())
+    if unrecorded > 0:
+        summary += f'；旧分段未记录原因 {unrecorded} 帧'
+    if not summary:
+        summary = '无跳过帧' if value['changed'] == total else '旧分段未记录跳过原因'
+    print(f'LocalFace task {identifier}: {value["changed"]}/{total} frames changed; {summary}', flush=True)
     store.patch(identifier, state='done', progress=100,
-                message=f'完成：{value["changed"]}/{total} 帧换脸；可下载结果。素材保留至手动删除任务')
+                message=f'完成：{value["changed"]}/{total} 帧换脸；{summary}。可下载结果，素材保留至手动删除任务')

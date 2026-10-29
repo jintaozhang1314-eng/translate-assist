@@ -28,14 +28,17 @@ def test_real_codec_checkpoint_pause_resume_and_audio(tmp_path):
     class StubEngine:
         reference = None
         calls = 0
+        last_reason = "no_face"
         def source(self, photo, reference):
             self.reference = np.array([1, 0], np.float32)
         def process(self, image, options):
             self.calls += 1
             if self.calls == 10:
                 pause.set()
-            image[0:10, 0:10] = 255
-            return image, True
+            changed = self.calls % 3 != 0
+            if changed:
+                image[0:10, 0:10] = 255
+            return image, changed
     engine = StubEngine()
     process(store, identifier, engine, pause)
     value = store.get(identifier)
@@ -46,6 +49,9 @@ def test_real_codec_checkpoint_pause_resume_and_audio(tmp_path):
     process(store, identifier, engine, pause)
     assert store.get(identifier)['state'] == 'done'
     assert store.get(identifier)['frames'] == 11
+    assert store.get(identifier)['changed'] == 8
+    assert store.get(identifier)['skip_counts'] == {'no_face': 3}
+    assert '未检测到人脸 3 帧' in store.get(identifier)['message']
     assert engine.calls == 11  # completed frames were not redone
     data = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(directory / 'result.mp4')]))
     assert {s['codec_type'] for s in data['streams']} == {'video', 'audio'}

@@ -1,0 +1,37 @@
+{
+  "tests": 17,
+  "result": "passed",
+  "coverage": [
+    "1000 synthetic gradually changing identity embeddings remain tracked",
+    "Reject unrelated identities, spatial jumps, long gaps, multiple candidates and scene cuts",
+    "Actual FFmpeg checkpoint pause/resume preserves changed and skip counts",
+    "FP32 CPU image and two-frame neural video succeeded"
+  ],
+  "neural_cpu": {
+    "scope": "CPU reference image and optional short video; not Windows CUDA or 1660 speed validation",
+    "provider": "CPUExecutionProvider",
+    "image_inference_seconds": 5.517103538004449,
+    "changed": true,
+    "pixel_difference": 2.015819549560547,
+    "models": [
+      "emap.bin",
+      "gfpgan_1.4.onnx",
+      "bisenet_resnet_34.onnx",
+      "det_10g.onnx",
+      "swapper-fp32.onnx",
+      "identity-fp32.onnx"
+    ],
+    "shape": [
+      231,
+      216,
+      3
+    ],
+    "video": {
+      "frames": 2,
+      "changed": 2,
+      "state": "done",
+      "duration_seconds": 0.4
+    }
+  },
+  "limitations": "No access to user clip or NVIDIA GPU. Actual reason for 80/1000 frames and improvement ratio remain unverified; new per-reason skip statistics support diagnosis."
+}

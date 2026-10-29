@@ -8,6 +8,7 @@ import numpy as np
 import onnxruntime as ort
 from diagnostics import call
 from runtime import configure_dlls
+from tracking import TargetTracker
 
 ARC = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
                 [41.5493, 92.3655], [70.7299, 92.2041]], np.float32)
@@ -47,19 +48,10 @@ def iou(a, b):
 
 
 def select_target(faces, reference, embed):
-    if not faces:
-        return None, reference
-    faces = sorted(faces, key=lambda f: area(f['box']), reverse=True)
-    if reference is None:
-        if len(faces) > 1 and area(faces[0]['box']) < area(faces[1]['box']) * 1.8:
-            return None, None
-        face = faces[0]
-        return face, embed(face)
-    candidates = [(float((normalize(embed(f)) * reference).sum()), f) for f in faces]
-    candidates.sort(key=lambda p: p[0], reverse=True)
-    if candidates[0][0] < .35 or (len(candidates) > 1 and candidates[0][0] - candidates[1][0] < .08):
-        return None, reference
-    return candidates[0][1], reference
+    # Stateless compatibility helper; video processing retains a TargetTracker instance.
+    tracker = TargetTracker(reference)
+    face = tracker.choose(faces, embed, 15)
+    return face, tracker.anchor
 
 
 class Engine:
@@ -154,12 +146,16 @@ class Engine:
             raise ValueError('照片需有清晰、单一主体人脸')
         self.latent = normalize(self.embedding(photo, faces[0])[None] @ self.emap).astype('float32')
         self.reference = np.asarray(reference, np.float32) if reference is not None else None
+        self.tracker = TargetTracker(self.reference)
+        self.last_reason = "no_face"
         self.previous_mask = None
         self.previous_points = None
         self.previous_box = None
 
     def process(self, image, options):
-        face, self.reference = select_target(self.detect(image), self.reference, lambda f: self.embedding(image, f))
+        face = self.tracker.choose(self.detect(image), lambda f: self.embedding(image, f), options["fps"] if "fps" in options else 5, image)
+        self.reference = self.tracker.anchor
+        self.last_reason = self.tracker.reason
         if face is None:
             self.previous_mask = None
             self.previous_points = None
@@ -205,6 +201,7 @@ class Engine:
             semantic = cv2.blur(cv2.blur(semantic, (kernel, kernel)), (kernel, kernel))
             mask *= np.clip((semantic - .15) / .85, 0, 1)
         if (mask > .5).sum() < 512 * 512 / 50:
+            self.last_reason = "mask"
             return image, False
         if self.previous_mask is not None:
             mask = mask * .85 + self.previous_mask * .15
