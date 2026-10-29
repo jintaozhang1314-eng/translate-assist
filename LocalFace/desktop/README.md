@@ -63,3 +63,7 @@
 本次用户日志中 FP16 换脸输出出现 NaN/Inf，可能与 GPU 半精度数值计算有关。电脑端现在使用官方原始 FP32 身份和换脸网络，手机仍使用原 FP16 资产。原始权重已由初次 prepare 缓存在 `private/cache`，不需重新下载。在旧版电脑目录覆盖最新源码后，关闭旧服务，执行 `.venv\Scripts\python.exe upgrade_precision.py`；它验证两个原始文件 SHA256，复制到 models，校验完成后原子更新清单。旧文件保留，不删除用户数据，建议额外预留约 1 GB 磁盘空间。原 FP16 清单的任务需删除并重新创建，不能沿用旧模型分段。首次全新 prepare 也会自动完成 FP32 准备。
 
 启动时自动将当前虚拟环境 NVIDIA 包内含 DLL 的目录加入进程 PATH，并持有 Windows DLL 搜索目录句柄，以便 cuDNN 延迟加载引擎子库。不再需要每次手动设置 PATH。若仍有 NaN/Inf，程序继续拒绝无效结果并记录错误，不把坏帧当作成功。FP32 是针对半精度数值问题的修复措施，本云端仅验证 CPU 有限输出，实际 1660 CUDA 效果与显存占用需现场复测。
+
+### cuDNN 执行方案兼容模式
+
+对于 `HEURISTIC_QUERY_FAILED`，CUDA 配置改用 `cudnn_conv_algo_search=DEFAULT` 并禁用 TF32。根据 ONNX Runtime v1.21.1 的 `cuda/nn/conv.cc`，DEFAULT 对应 cuDNN Frontend FALLBACK 执行方案，避开原 HEURISTIC 使用的模式 A。这仍然是 GPU 卷积，不是转 CPU；控制台可能提示 Fallback mode / May be extremely slow，兼容性优先且可能降低速度。无需更新依赖或模型，关闭旧服务并更新 engine.py 后重试。没有 NVIDIA 显卡的云端不能验证是否解决具体 1660/cuDNN 9.27 组合问题，若继续失败需保留新的原生错误。

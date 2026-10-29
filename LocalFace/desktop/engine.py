@@ -90,7 +90,7 @@ class Engine:
             options.enable_mem_pattern = False
             memory_mb = {'detect': 384, 'identity': 768, 'swap': 1536, 'restore': 1536, 'parse': 768}[key]
             providers = [('CUDAExecutionProvider', {'gpu_mem_limit': memory_mb * 1024 * 1024,
-                          'arena_extend_strategy': 'kSameAsRequested', 'cudnn_conv_algo_search': 'HEURISTIC',
+                          'arena_extend_strategy': 'kSameAsRequested', 'cudnn_conv_algo_search': 'DEFAULT', 'use_tf32': '0',
                           'cudnn_conv_use_max_workspace': '0'})] if cuda else ['CPUExecutionProvider']
             session = ort.InferenceSession(str(directory / name), options, providers=providers)
             if cuda and session.get_providers()[0] != 'CUDAExecutionProvider':
