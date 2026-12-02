@@ -258,6 +258,21 @@ class WeeklyCache extends GeneratedDatabase {
     );
   });
 
+  Future<List<MailHeader>> recentOwnerHeaders(String account) async {
+    final rows = await customSelect(
+      """SELECT payload FROM mail_header WHERE account = ?
+         ORDER BY coalesce(json_extract(payload,'\$.receivedMs'),
+          unixepoch(json_extract(payload,'\$.date')) * 1000, 0) DESC, rowid DESC LIMIT 500""",
+      variables: [Variable(account)],
+    ).get();
+    return [
+      for (final r in rows)
+        MailHeader.fromJson(
+          jsonDecode(r.read<String>('payload')) as Map<String, dynamic>,
+        ),
+    ];
+  }
+
   Future<List<MailHeader>> headers(String account) async {
     final rows = await customSelect(
       'SELECT payload FROM mail_header WHERE account = ?',

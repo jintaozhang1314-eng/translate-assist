@@ -6,6 +6,8 @@ import 'package:archive/archive.dart';
 import 'package:archive/archive_io.dart';
 import 'package:xml/xml.dart';
 
+import 'owners.dart';
+
 const sheetEntry = 'xl/worksheets/sheet1.xml';
 const stringsEntry = 'xl/sharedStrings.xml';
 const maxXmlBytes = 4 * 1024 * 1024;
@@ -74,7 +76,7 @@ class WeeklyWorkbook {
   final int week;
   final List<TaskRow> rows;
 
-  static WeeklyWorkbook read(String path, Set<String> aliases, {int? week}) {
+  static WeeklyWorkbook read(String path, Set<String>? aliases, {int? week}) {
     final input = InputFileStream(path);
     try {
       final entries = ZipDecoder().decodeStream(input);
@@ -154,7 +156,7 @@ class WeeklyWorkbook {
   static WeeklyWorkbook parse(
     String sheet,
     String? sharedStrings,
-    Set<String> aliases, {
+    Set<String>? aliases, {
     int? week,
     List<int> sheetWeeks = const [],
     String sheetPath = sheetEntry,
@@ -191,7 +193,6 @@ class WeeklyWorkbook {
     final historyColumns = <int, String>{};
     int? header;
     final result = <TaskRow>[];
-    final normalizedAliases = aliases.map(_normalizeName).toSet();
     for (final row in rows) {
       final rowNo = int.tryParse(row.getAttribute('r') ?? '');
       if (rowNo == null) continue;
@@ -278,12 +279,11 @@ class WeeklyWorkbook {
       }
       if (header == null || rowNo <= header) continue;
       final ownerText = cells[ownerColumn] ?? '';
-      final owners = ownerText
-          .split(RegExp(r'[、，,；;/／\s]+'))
-          .map((name) => name.trim())
-          .where((name) => name.isNotEmpty)
-          .toList();
-      if (!owners.map(_normalizeName).any(normalizedAliases.contains)) continue;
+      final owners = ownerTokens(ownerText);
+      if (aliases != null &&
+          !owners.any((name) => matchesOwnerName(name, aliases))) {
+        continue;
+      }
       var title = cells[taskColumn]?.trim() ?? '';
       if (title.isEmpty) {
         final alternatives =
@@ -310,6 +310,7 @@ class WeeklyWorkbook {
               );
         title = alternatives.firstOrNull?.value.trim() ?? '';
       }
+      if (owners.isEmpty && title.isEmpty) continue;
       result.add(
         TaskRow(
           rowNo,
@@ -488,8 +489,6 @@ String _value(XmlElement cell, List<String> strings) {
       ? ''
       : strings[index];
 }
-
-String _normalizeName(String name) => name.trim().toLowerCase();
 
 String? _attribute(String source, String name) => RegExp(
   '(?:^|\\s)$name\\s*=\\s*(["\'])(.*?)\\1',

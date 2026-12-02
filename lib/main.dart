@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -20,7 +21,7 @@ const _line = Color(0xFFE4E7EC);
 const _green = Color(0xFF0F9D58);
 const _amber = Color(0xFFD97706);
 
-final sessionProvider = Provider<WeeklySession>((ref) {
+final Provider<WeeklySession> sessionProvider = Provider<WeeklySession>((ref) {
   final session = WeeklySession();
   ref.onDispose(session.dispose);
   unawaited(
@@ -41,6 +42,22 @@ final _router = GoRouter(
       builder: (_, state) => _WeekPage(
         int.tryParse(state.pathParameters['week']!) ?? 0,
         state.uri.queryParameters['account'],
+      ),
+    ),
+    GoRoute(
+      path: '/settings',
+      builder: (_, _) => Consumer(
+        builder: (context, ref, _) {
+          final session = ref.watch(sessionProvider);
+          return Scaffold(
+            appBar: AppBar(title: const Text('设置')),
+            body: ListenableBuilder(
+              listenable: session,
+              builder: (_, _) =>
+                  _Settings(session, key: ValueKey(session.account?.cacheKey)),
+            ),
+          );
+        },
       ),
     ),
     GoRoute(path: '/bind', builder: (_, _) => const _Bind()),
@@ -239,7 +256,10 @@ class _HomeState extends ConsumerState<_Home> {
             : switch (tab) {
                 0 => _TaskList(session),
                 1 => _History(session, () => setState(() => tab = 0)),
-                _ => _Settings(session),
+                _ => _Settings(
+                  session,
+                  key: ValueKey(session.account?.cacheKey),
+                ),
               },
         bottomNavigationBar: NavigationBar(
           selectedIndex: tab,
@@ -282,14 +302,15 @@ class _TaskListState extends State<_TaskList> {
     final session = widget.session;
     final rows = session.workbook?.rows ?? [];
     final week = session.chosenWeek;
-    final pending = rows
+    final mine = session.myRows;
+    final pending = mine
         .where((r) => !session.repliedRows.contains(r.number))
         .length;
     final visible = rows.where((row) {
       final done = session.repliedRows.contains(row.number);
       return switch (filter) {
-        _TaskFilter.pending => !done,
-        _TaskFilter.done => done,
+        _TaskFilter.pending => !done || !session.isMyRow(row),
+        _TaskFilter.done => done && session.isMyRow(row),
         _TaskFilter.all => true,
       };
     }).toList();
@@ -400,7 +421,7 @@ class _TaskListState extends State<_TaskList> {
           ),
         const SizedBox(height: 22),
         const Text(
-          '我的任务',
+          '周任务列表',
           style: TextStyle(
             fontSize: 30,
             fontWeight: FontWeight.w800,
@@ -411,12 +432,11 @@ class _TaskListState extends State<_TaskList> {
         Text(
           session.workbook == null
               ? '从企业邮箱同步，或导入本地周表'
-              : '待答复 $pending · 共 ${rows.length} 条',
+              : '待答复 $pending · 我的任务共 ${mine.length} 条',
           style: const TextStyle(color: _muted),
         ),
         const SizedBox(height: 16),
         if (session.notice case final notice?) _Notice(notice),
-        if (session.aliases.isEmpty) const _Notice('请在设置确认负责人姓名或别名，再同步或导入周表。'),
         if (session.workbook == null) ...[
           const SizedBox(height: 28),
           const Icon(Icons.assignment_outlined, size: 42, color: _muted),
@@ -503,31 +523,45 @@ class _TaskListState extends State<_TaskList> {
                   ),
                   subtitle: Padding(
                     padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      [
-                        row.dateLabel ?? '第 ${row.number} 行',
-                        '共${row.owners.length}人',
-                        row.owners
-                            .map(
-                              (name) =>
-                                  session.aliases.contains(name) ? '我' : name,
-                            )
-                            .join('、'),
-                      ].join(' · '),
-                      style: const TextStyle(color: _muted, fontSize: 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          [
+                            row.dateLabel ?? '第 ${row.number} 行',
+                            '共 ${row.owners.length} 人',
+                            row.owners
+                                .map(
+                                  (name) =>
+                                      session.isMyOwner(name) ? '我' : name,
+                                )
+                                .join('、'),
+                          ].join(' · '),
+                          style: const TextStyle(color: _muted, fontSize: 12),
+                        ),
+                        if (!session.isMyRow(row)) _UnmatchedOwner(),
+                      ],
                     ),
                   ),
-                  trailing: _Chip(
-                    session.repliedRows.contains(row.number) ? '已答复' : '待答复',
-                    session.repliedRows.contains(row.number) ? _green : _amber,
-                  ),
+                  trailing: !session.isMyRow(row)
+                      ? null
+                      : _Chip(
+                          session.repliedRows.contains(row.number)
+                              ? '已答复'
+                              : '待答复',
+                          session.repliedRows.contains(row.number)
+                              ? _green
+                              : _amber,
+                        ),
                   onTap: () => context.push('/task/${row.number}'),
                 ),
               ),
             ),
           const SizedBox(height: 6),
           FilledButton.icon(
-            onPressed: session.busy ? null : () => context.push('/edit'),
+            onPressed: session.busy || mine.isEmpty
+                ? null
+                : () => context.push('/edit'),
             icon: const Icon(Icons.edit_note),
             label: const Text('写本周答复'),
           ),
@@ -753,8 +787,22 @@ class _History extends StatelessWidget {
   );
 }
 
+class _UnmatchedOwner extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) => InkWell(
+    onTap: () => context.push('/settings'),
+    child: const Padding(
+      padding: EdgeInsets.symmetric(vertical: 5),
+      child: Text(
+        '未识别为你的任务 · 去设置别名',
+        style: TextStyle(color: _muted, fontSize: 12),
+      ),
+    ),
+  );
+}
+
 class _Settings extends StatefulWidget {
-  const _Settings(this.session);
+  const _Settings(this.session, {super.key});
   final WeeklySession session;
   @override
   State<_Settings> createState() => _SettingsState();
@@ -762,13 +810,62 @@ class _Settings extends StatefulWidget {
 
 class _SettingsState extends State<_Settings> {
   late final _aliases = TextEditingController(
-    text: widget.session.aliases.join('、'),
+    text: widget.session.manualAliases.join('、'),
   );
   late final _limit = TextEditingController(
     text: '${widget.session.characterLimit}',
   );
   late int _interval = widget.session.intervalMinutes;
   late bool _cloud = widget.session.checkCloud;
+
+  late Set<String> off = {...widget.session.excludedAliases},
+      deleted = {...widget.session.deletedAliases};
+  Set<String> get names => _aliases.text
+      .split(RegExp(r'[、，,；;\n]+'))
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toSet();
+  bool _saving = false;
+  Future<bool> _save({bool clear = false}) async {
+    if (_saving) return false;
+    final session = widget.session;
+    final limit = int.tryParse(_limit.text.trim());
+    if (limit == null || limit < 1 || limit > 32767) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请输入 1 至 32767 的字数上限')));
+      return false;
+    }
+    final removed = {
+      ...deleted,
+      if (clear) ...session.ownerDirectory.counts.keys,
+    };
+    _saving = true;
+    try {
+      final ok = await session.saveSettings(
+        clear ? {} : names,
+        limit,
+        _cloud,
+        interval: _interval,
+        excluded: off,
+        deleted: removed,
+      );
+      if (mounted) {
+        if (ok && clear) {
+          _aliases.clear();
+          setState(() => deleted = removed);
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ok ? '设置已保存' : session.notice ?? '设置保存失败，请重试'),
+          ),
+        );
+      }
+      return ok;
+    } finally {
+      _saving = false;
+    }
+  }
 
   @override
   void dispose() {
@@ -780,6 +877,19 @@ class _SettingsState extends State<_Settings> {
   @override
   Widget build(BuildContext context) {
     final session = widget.session;
+    if (!session.settingsReady) {
+      return Center(child: Text(session.notice ?? '正在读取此账号的本地设置…'));
+    }
+    final counts = session.ownerDirectory.counts;
+    final available = counts.keys.where((n) => !deleted.contains(n));
+    final hasName = names.isNotEmpty || available.any((n) => !off.contains(n));
+    final dirty =
+        !setEquals(names, session.manualAliases) ||
+        !setEquals(off, session.excludedAliases) ||
+        !setEquals(deleted, session.deletedAliases) ||
+        _interval != session.intervalMinutes ||
+        _cloud != session.checkCloud ||
+        int.tryParse(_limit.text.trim()) != session.characterLimit;
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -807,25 +917,110 @@ class _SettingsState extends State<_Settings> {
           '负责人别名',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
         ),
-        if (session.aliases.isNotEmpty) ...[
-          const SizedBox(height: 8),
+        Text('已从 ${session.ownerDirectory.scanned} 封邮件学到 ${counts.length} 个称呼'),
+        if (available.isNotEmpty)
           Wrap(
             spacing: 7,
             runSpacing: 4,
-            children: [for (final name in session.aliases) _Chip(name, _blue)],
+            children: [
+              for (final name in available)
+                InputChip(
+                  label: Text('$name ${counts[name]} 次'),
+                  selected: !off.contains(name),
+                  onSelected: (selected) => setState(() {
+                    if (selected) {
+                      off.remove(name);
+                    } else {
+                      off.add(name);
+                    }
+                  }),
+                  onDeleted: () async {
+                    if (_saving) return;
+                    _saving = true;
+                    try {
+                      final ok = await session.saveSettings(
+                        session.manualAliases,
+                        session.characterLimit,
+                        session.checkCloud,
+                        deleted: {...session.deletedAliases, name},
+                      );
+                      if (context.mounted) {
+                        if (ok) setState(() => deleted = {...deleted, name});
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              ok ? '已删除候选称呼' : session.notice ?? '删除失败，请重试',
+                            ),
+                          ),
+                        );
+                      }
+                    } finally {
+                      _saving = false;
+                    }
+                  },
+                ),
+            ],
           ),
-        ],
+        if (deleted.any(counts.containsKey))
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () => setState(() {
+                off.removeAll(deleted);
+                deleted = {};
+              }),
+              child: const Text('恢复已删除候选'),
+            ),
+          ),
         const SizedBox(height: 10),
         TextField(
           controller: _aliases,
+          onChanged: (_) => setState(() {}),
           decoration: const InputDecoration(
             labelText: '负责人姓名和别名',
             helperText: '多个姓名以顿号分隔',
           ),
         ),
+        FilledButton(
+          onPressed: hasName && dirty ? () => _save() : null,
+          child: const Text('保存设置'),
+        ),
+        if (!hasName || !dirty)
+          Text(
+            !hasName ? '填写姓名或别名后可保存' : '无未保存的修改',
+            style: const TextStyle(color: _muted),
+          ),
+        if (session.aliases.isNotEmpty)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () async {
+                final clear = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('清空姓名和别名？'),
+                    content: const Text('周表仍会显示，可随时重新填写姓名。'),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('取消'),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('清空'),
+                      ),
+                    ],
+                  ),
+                );
+                if (clear == true && mounted) await _save(clear: true);
+              },
+              child: const Text('清空姓名和别名'),
+            ),
+          ),
         const SizedBox(height: 14),
         TextField(
           controller: _limit,
+          onChanged: (_) => setState(() {}),
           keyboardType: TextInputType.number,
           decoration: const InputDecoration(labelText: '答复字数提示上限'),
         ),
@@ -906,36 +1101,6 @@ class _SettingsState extends State<_Settings> {
         ],
         const SizedBox(height: 12),
         if (session.notice case final notice?) _Notice(notice),
-        FilledButton(
-          onPressed: session.busy
-              ? null
-              : () async {
-                  final limit = int.tryParse(_limit.text.trim());
-                  if (limit == null || limit < 1 || limit > 32767) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('请输入 1 至 32767 的字数上限')),
-                    );
-                    return;
-                  }
-                  final names = _aliases.text
-                      .split(RegExp(r'[、，,；;\n]+'))
-                      .map((s) => s.trim())
-                      .where((s) => s.isNotEmpty)
-                      .toSet();
-                  if (await session.saveSettings(
-                        names,
-                        limit,
-                        _cloud,
-                        interval: _interval,
-                      ) &&
-                      context.mounted) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(const SnackBar(content: Text('设置已保存')));
-                  }
-                },
-          child: const Text('保存设置'),
-        ),
       ],
     );
   }
@@ -1263,7 +1428,7 @@ class _Detail extends ConsumerWidget {
             .firstOrNull;
         return Scaffold(
           appBar: AppBar(title: const Text('任务详情')),
-          bottomNavigationBar: item == null
+          bottomNavigationBar: item == null || !session.isMyRow(item)
               ? null
               : _Bottom(
                   FilledButton(
@@ -1300,13 +1465,16 @@ class _Detail extends ConsumerWidget {
                       children: [
                         for (final name in item.owners)
                           _Chip(
-                            session.aliases.contains(name) ? '我 · $name' : name,
-                            session.aliases.contains(name) ? _blue : _muted,
+                            session.isMyOwner(name) ? '我 · $name' : name,
+                            session.isMyOwner(name) ? _blue : _muted,
                           ),
                       ],
                     ),
                     const SizedBox(height: 12),
-                    _AttachmentPicker(session, imagesOnly: true),
+                    if (session.isMyRow(item))
+                      _AttachmentPicker(session, imagesOnly: true)
+                    else
+                      _UnmatchedOwner(),
                     const SizedBox(height: 18),
                     const Text(
                       '历史进度',
@@ -1364,7 +1532,7 @@ class _Detail extends ConsumerWidget {
                         ),
                         const Spacer(),
                         TextButton(
-                          onPressed: session.busy
+                          onPressed: session.busy || !session.isMyRow(item)
                               ? null
                               : () => session.loadMaterials(item),
                           child: const Text('查找素材'),
@@ -1377,7 +1545,7 @@ class _Detail extends ConsumerWidget {
                     ),
                     if (session.busy) const LinearProgressIndicator(),
                     if (session.notice case final notice?) _Notice(notice),
-                    if (session.materialRow == row)
+                    if (session.materialRow == row && session.isMyRow(item))
                       for (final material in session.materials)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
@@ -1531,7 +1699,7 @@ class _EditorState extends ConsumerState<_Editor> {
       builder: (context, _) {
         final blocks = session.blocks;
         final count = characterCount(blocks);
-        final rows = session.workbook?.rows ?? [];
+        final rows = session.myRows;
         final hasText = blocks.any((block) => block.text.trim().isNotEmpty);
         return Scaffold(
           appBar: AppBar(

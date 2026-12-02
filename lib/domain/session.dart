@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../core/cloud_attachment.dart';
 import '../core/mail.dart';
+import '../core/owners.dart';
 import '../core/material_file.dart';
 import '../core/outgoing_mail.dart';
 import '../core/workbook.dart';
@@ -75,6 +76,36 @@ class WeeklySession extends ChangeNotifier {
   MailAccount? account;
   String? _password;
   Set<String> aliases = {};
+  bool settingsReady = true;
+  bool _ownerSampleDirty = true;
+  OwnerDirectory ownerDirectory = OwnerDirectory();
+  Set<String> manualAliases = {}, excludedAliases = {}, deletedAliases = {};
+  bool isMyOwner(String token) =>
+      ownerDirectory.matches(token, account?.email, aliases);
+  bool isMyRow(TaskRow row) => row.owners.any(isMyOwner);
+  List<TaskRow> get myRows => workbook?.rows.where(isMyRow).toList() ?? [];
+  void _applyAliases() {
+    final next = {
+      ...manualAliases,
+      ...ownerDirectory.counts.keys.where(
+        (n) => !excludedAliases.contains(n) && !deletedAliases.contains(n),
+      ),
+    };
+    if (!setEquals(next, aliases)) review = null;
+    aliases = next;
+  }
+
+  Future<void> _recognizeOwners() async {
+    final current = account;
+    if (current != null) {
+      final recent = await _cache!.recentOwnerHeaders(current.cacheKey);
+      if (current.cacheKey != account?.cacheKey) return;
+      ownerDirectory.refresh(current.email, recent);
+      _ownerSampleDirty = false;
+    }
+    _applyAliases();
+  }
+
   int characterLimit = 200;
   bool checkCloud = true;
   bool busy = false;
@@ -276,10 +307,23 @@ class WeeklySession extends ChangeNotifier {
 
   Future<void> _loadAccount() async {
     final cache = _cache!;
-    final learned = await cache.setting(_key, 'aliases');
-    aliases = learned == null
-        ? {}
-        : (jsonDecode(learned) as List).cast<String>().toSet();
+    final stored = await cache.setting(_key, 'owner_choices');
+    if (stored != null) {
+      final choices = jsonDecode(stored) as Map;
+      Set<String> names(String field) =>
+          (choices[field] as List).cast<String>().toSet();
+      manualAliases = names('manual');
+      excludedAliases = names('off');
+      deletedAliases = names('deleted');
+    } else {
+      final legacy = await cache.setting(_key, 'aliases');
+      final automatic = await cache.setting(_key, 'alias_override') == 'false';
+      manualAliases = legacy == null || automatic
+          ? {}
+          : (jsonDecode(legacy) as List).cast<String>().toSet();
+      excludedAliases = {};
+      deletedAliases = {};
+    }
     characterLimit =
         int.tryParse(await cache.setting(_key, 'limit') ?? '') ?? 200;
     checkCloud = await cache.setting(_key, 'cloud') != 'false';
@@ -302,6 +346,8 @@ class WeeklySession extends ChangeNotifier {
     windowComplete = await cache.setting(_key, 'window_complete') == 'yes';
     expanded = await cache.setting(_key, 'expanded') == 'yes';
     headers = await cache.headers(_key);
+    await _recognizeOwners();
+    settingsReady = true;
     final last = int.tryParse(await cache.setting(_key, 'week') ?? '');
     await _selectWeek(last ?? latestWeek);
   }
@@ -322,10 +368,16 @@ class WeeklySession extends ChangeNotifier {
       value: jsonEncode(value.toJson()),
     );
     if (account?.cacheKey != value.cacheKey) {
+      settingsReady = false;
       headers = [];
       catalog = {};
       manualNotes.clear();
       aliases = {};
+      ownerDirectory = OwnerDirectory();
+      _ownerSampleDirty = true;
+      manualAliases = {};
+      excludedAliases = {};
+      deletedAliases = {};
       repliedRows = {};
       materials = [];
       review = null;
@@ -483,6 +535,10 @@ class WeeklySession extends ChangeNotifier {
                 (b) async {
                   control.check();
                   await cache.saveBatch(_key, b);
+                  if (b.headers.isNotEmpty ||
+                      ownerDirectory.validityChanged(b.folder, b.validity)) {
+                    _ownerSampleDirty = true;
+                  }
                 },
               );
               control.check();
@@ -491,14 +547,8 @@ class WeeklySession extends ChangeNotifier {
               headers = await cache.headers(_key);
               readingHeaders = false;
               notifyListeners();
-              if (await cache.setting(_key, 'alias_override') != 'true') {
-                aliases.addAll(learnAliases(account!.email, _orderedHeaders));
-                await cache.saveSetting(
-                  _key,
-                  'aliases',
-                  jsonEncode(aliases.toList()),
-                );
-              }
+              if (_ownerSampleDirty) await _recognizeOwners();
+              notifyListeners();
               final candidates = _orderedHeaders
                   .where(
                     (h) =>
@@ -820,7 +870,7 @@ class WeeklySession extends ChangeNotifier {
       cloudError != null ? null : (local ?? read).path,
       cloud != null,
     );
-    final parsed = await _readInWorker(read.path, aliases.toSet());
+    final parsed = await _readInWorker(read.path, null);
     connection.control?.check();
     await _recordWorkbook(
       record,
@@ -923,8 +973,9 @@ class WeeklySession extends ChangeNotifier {
           'arrival:${parsed.week}:$digest',
           jsonEncode({
             'week': parsed.week,
-            'total': parsed.rows.length,
+            'total': parsed.rows.where(isMyRow).length,
             'pending': parsed.rows
+                .where(isMyRow)
                 .where((r) => !replied.contains(r.number))
                 .length,
             'account': _key,
@@ -1009,8 +1060,7 @@ class WeeklySession extends ChangeNotifier {
   Future<bool> importWorkbook(String path) => run(() async {
     final source = File(path);
     await requireWorkbookMagic(source);
-    final mine = aliases.toSet();
-    final parsed = await _readInWorker(path, mine);
+    final parsed = await _readInWorker(path, null);
     final newPath =
         '${_directory!.path}/import-${DateTime.now().microsecondsSinceEpoch}.xlsx';
     await source.copy(newPath);
@@ -1019,8 +1069,7 @@ class WeeklySession extends ChangeNotifier {
 
   Future<void> _loadWorkbook(WeekFiles record, int week) async {
     final path = record.read;
-    final mine = aliases.toSet();
-    workbook = await _readInWorker(path, mine, week);
+    workbook = await _readInWorker(path, null, week);
     files = record.cloud && record.write == null
         ? WeekFiles(record.read, record.read, true)
         : record;
@@ -1031,25 +1080,55 @@ class WeeklySession extends ChangeNotifier {
     int limit,
     bool cloud, {
     int? interval,
-  }) => run(() async {
-    final cache = _cache!;
-    if (interval != null && interval != intervalMinutes) {
-      if (interval > 0 && account == null) throw const MailFailure('请先绑定企业邮箱');
-      await scheduleChannel.invokeMethod<void>('set', interval);
-      await cache.saveSetting(_key, 'interval', '$interval');
-      intervalMinutes = interval;
+    Set<String>? excluded,
+    Set<String>? deleted,
+  }) async {
+    final cache = _cache;
+    final key = _key;
+    final off = {...(excluded ?? excludedAliases)};
+    final removed = {...(deleted ?? deletedAliases)};
+    try {
+      if (cache == null) throw const FormatException('设置尚未加载，请重试');
+      if (limit < 1 || limit > 32767) {
+        throw const FormatException('请输入 1 至 32767 的字数上限');
+      }
+      if (interval != null && interval != intervalMinutes) {
+        await scheduleChannel.invokeMethod<void>('set', interval);
+      }
+      await cache.transaction(() async {
+        await cache.saveSetting(
+          key,
+          'owner_choices',
+          jsonEncode({
+            'manual': names.toList(),
+            'off': off.toList(),
+            'deleted': removed.toList(),
+          }),
+        );
+        await cache.saveSetting(key, 'limit', '$limit');
+        await cache.saveSetting(key, 'cloud', '$cloud');
+        if (interval != null) {
+          await cache.saveSetting(key, 'interval', '$interval');
+        }
+      });
+      if (_key != key) throw const FormatException('账号已切换，请重新打开设置核对');
+      manualAliases = {...names};
+      excludedAliases = off;
+      deletedAliases = removed;
+      _applyAliases();
+      characterLimit = limit;
+      checkCloud = cloud;
+      if (interval != null) intervalMinutes = interval;
+      notifyListeners();
+      return true;
+    } on FormatException catch (e) {
+      notice = e.message;
+    } on Exception {
+      notice = '设置保存失败，请检查本机存储及自动检索设置后重试';
     }
-    aliases = names;
-    characterLimit = limit;
-    checkCloud = cloud;
-    await cache.saveSetting(_key, 'aliases', jsonEncode(aliases.toList()));
-    await cache.saveSetting(_key, 'alias_override', '${names.isNotEmpty}');
-    await cache.saveSetting(_key, 'limit', '$limit');
-    await cache.saveSetting(_key, 'cloud', '$cloud');
-    if (files case final current?) {
-      await _loadWorkbook(current, workbook!.week);
-    }
-  });
+    notifyListeners();
+    return false;
+  }
 
   Future<bool> loadMaterials(TaskRow row) => run(() async {
     materials = [];
@@ -1199,7 +1278,7 @@ class WeeklySession extends ChangeNotifier {
   Future<bool> prepareReview() => run(() async {
     review = null;
     final answer = renderAnswer(heading, blocks, splitMode);
-    final rows = workbook?.rows ?? [];
+    final rows = myRows;
     if (answer.isEmpty || rows.isEmpty) {
       throw const FormatException('请先导入周表并填写至少一条答复');
     }
@@ -1218,9 +1297,8 @@ class WeeklySession extends ChangeNotifier {
       final useCloud = files!.cloud && source != files!.read;
       final data = changes.toList();
       if (useCloud) {
-        final myAliases = aliases.toSet();
         final week = workbook!.week;
-        final local = await _readInWorker(source, myAliases, week);
+        final local = await _readInWorker(source, null, week);
         targetSheet = local.sheetPath;
         final byNumber = {for (final row in local.rows) row.number: row};
         for (var i = 0; i < data.length; i++) {
@@ -1307,6 +1385,11 @@ class WeeklySession extends ChangeNotifier {
         draft.origin == null ||
         account == null) {
       throw const MailFailure('请绑定邮箱并同步原始周表邮件后重试');
+    }
+    if (draft.changes.any(
+      (change) => change.mode != WriteMode.skip && !isMyRow(change.row),
+    )) {
+      throw const MailFailure('负责人设置已变化，请重新核对本周答复');
     }
     final cache = _cache!;
     if (draft.output == null || !await draft.output!.exists()) {
@@ -1413,7 +1496,7 @@ class WeeklySession extends ChangeNotifier {
 // Keep SQLite and live mail connections outside file-processing isolates.
 Future<WeeklyWorkbook> _readInWorker(
   String path,
-  Set<String> aliases, [
+  Set<String>? aliases, [
   int? week,
 ]) => Isolate.run(() => WeeklyWorkbook.read(path, aliases, week: week));
 Future<void> _writeInWorker(
