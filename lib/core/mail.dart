@@ -5,9 +5,9 @@ import 'dart:math';
 
 import 'package:enough_mail/enough_mail.dart';
 
-const mailTimeout = Duration(seconds: 110);
+const mailTimeout = Duration(seconds: 30);
 final weekSubject = RegExp(
-  r'^\s*(?:(?:re\s*[:：]|回复\s*[:：])\s*)*第\s*(\d{1,2})\s*周早会任务落实进度',
+  r'第\s*(\d{1,2})\s*周[^\r\n]*?进度',
   caseSensitive: false,
 );
 
@@ -64,8 +64,11 @@ class MailHeader {
     this.references,
     this.from,
     this.to,
-    this.cc,
-  );
+    this.cc, [
+    this.attachments = const [],
+    this.historical = false,
+    this.received,
+  ]);
 
   final String folder;
   final int validity;
@@ -77,11 +80,21 @@ class MailHeader {
   final List<MailAddress> from;
   final List<MailAddress> to;
   final List<MailAddress> cc;
+  final List<String> attachments;
+  final bool historical;
+  final DateTime? received;
+  bool get isWorkbookCandidate =>
+      week != null || attachments.any((n) => n.toLowerCase().endsWith('.xlsx'));
 
   int? get week =>
       int.tryParse(weekSubject.firstMatch(subject)?.group(1) ?? '');
 
-  factory MailHeader.fromMime(Mailbox box, MimeMessage message) => MailHeader(
+  factory MailHeader.fromMime(
+    Mailbox box,
+    MimeMessage message, [
+    List<String> filenames = const [],
+    bool historical = false,
+  ]) => MailHeader(
     box.path,
     box.uidValidity!,
     message.uid!,
@@ -97,6 +110,9 @@ class MailHeader {
     message.from ?? [],
     message.to ?? [],
     message.cc ?? [],
+    filenames,
+    historical,
+    _internalDate(message.internalDate),
   );
 
   Map<String, Object?> toJson() => {
@@ -110,6 +126,10 @@ class MailHeader {
     'from': _encodeAddresses(from),
     'to': _encodeAddresses(to),
     'cc': _encodeAddresses(cc),
+    'attachments': attachments,
+    'historical': historical,
+    'receivedMs': (received ?? date)?.millisecondsSinceEpoch,
+    'candidate': isWorkbookCandidate,
   };
 
   factory MailHeader.fromJson(Map<String, dynamic> json) => MailHeader(
@@ -123,6 +143,11 @@ class MailHeader {
     _decodeAddresses(json['from']),
     _decodeAddresses(json['to']),
     _decodeAddresses(json['cc']),
+    (json['attachments'] as List? ?? []).cast<String>(),
+    json['historical'] == true,
+    json['receivedMs'] == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(json['receivedMs'] as int),
   );
 
   static List<List<String?>> _encodeAddresses(List<MailAddress> addresses) => [
@@ -136,7 +161,16 @@ class MailHeader {
 }
 
 class MailboxBatch {
-  const MailboxBatch(this.folder, this.validity, this.cursor, this.headers);
+  const MailboxBatch(
+    this.folder,
+    this.validity,
+    this.cursor,
+    this.headers, {
+    this.historyMark,
+    this.windowStart,
+  });
+  final String? historyMark;
+  final String? windowStart;
   final String folder;
   final int validity;
   final int cursor;
@@ -199,14 +233,75 @@ class MailContent {
       attachments.where((a) => a.name.toLowerCase().endsWith('.xlsx')).toList();
 }
 
+DateTime? _internalDate(String? raw) {
+  if (raw == null) return null;
+  final m = RegExp(
+    r'(\d{1,2})-([A-Za-z]{3})-(\d{4}) (\d\d:\d\d:\d\d) ([+-]\d{4})',
+  ).firstMatch(raw);
+  if (m == null) return null;
+  final month =
+      const [
+        'jan',
+        'feb',
+        'mar',
+        'apr',
+        'may',
+        'jun',
+        'jul',
+        'aug',
+        'sep',
+        'oct',
+        'nov',
+        'dec',
+      ].indexOf(m[2]!.toLowerCase()) +
+      1;
+  if (month == 0) return null;
+  return DateTime.tryParse(
+    '${m[3]}-${month.toString().padLeft(2, '0')}-${m[1]!.padLeft(2, '0')}T${m[4]}${m[5]}',
+  )?.toLocal();
+}
+
+String imapDate(DateTime date) =>
+    '${date.day}-${const ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][date.month - 1]}-${date.year}';
+const headerFields =
+    '(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE SUBJECT FROM TO CC MESSAGE-ID REFERENCES IN-REPLY-TO)])';
+
+class SyncControl {
+  bool stopped = false;
+  ImapClient? socket;
+  final _cancelled = Completer<void>();
+  void Function()? cancelTransfer;
+  Future<T> guard<T>(Future<T> work) => Future.any([
+    work,
+    _cancelled.future.then<T>((_) => throw const MailFailure('同步已中断')),
+  ]);
+  void stop() {
+    if (stopped) return;
+    stopped = true;
+    _cancelled.complete();
+    cancelTransfer?.call();
+    final live = socket;
+    if (live != null) unawaited(_close(live.disconnect));
+  }
+
+  void check() {
+    if (stopped) throw const MailFailure('同步已中断');
+  }
+}
+
 class WeeklyMailClient {
   WeeklyMailClient(this.account, this.password);
   ImapClient? _connected;
   Mailbox? _folder;
+  SyncControl? control;
+  void Function(int done, int total, String folder)? progress;
 
   Future<T> connected<T>(Future<T> Function(WeeklyMailClient) action) =>
       _imap((client) async {
-        final scoped = WeeklyMailClient(account, password).._connected = client;
+        final scoped = WeeklyMailClient(account, password)
+          .._connected = client
+          ..control = control
+          ..progress = progress;
         return action(scoped);
       });
   final MailAccount account;
@@ -214,10 +309,16 @@ class WeeklyMailClient {
 
   Future<T> _imap<T>(Future<T> Function(ImapClient) operation) async {
     final active = _connected;
+    control?.check();
     if (active != null) return operation(active);
-    final client = ImapClient(defaultResponseTimeout: mailTimeout);
+    final client = ImapClient(
+      defaultResponseTimeout: mailTimeout,
+      defaultWriteTimeout: mailTimeout,
+    );
+    control?.socket = client;
     try {
       await client.connectToServer(account.imapHost, account.imapPort);
+      control?.check();
       try {
         await client.login(account.email, password);
       } on ImapException catch (error) {
@@ -262,9 +363,23 @@ class WeeklyMailClient {
   }
 
   Future<void> verify() async {
-    await _imap((client) => client.selectInbox());
-    final smtp = await openSmtp();
-    await _close(smtp.disconnect);
+    await Future.wait([
+      _imap((client) async {
+        final box = await client.selectMailbox(
+          Mailbox(
+            encodedName: 'INBOX',
+            encodedPath: 'INBOX',
+            pathSeparator: '/',
+            flags: [],
+          ),
+        );
+        await client.statusMailbox(box, [StatusFlags.messages]);
+      }),
+      () async {
+        final smtp = await openSmtp();
+        await _close(smtp.disconnect);
+      }(),
+    ]);
   }
 
   Future<void> sync(
@@ -273,63 +388,159 @@ class WeeklyMailClient {
     bool includeSent = true,
   }) => _imap((client) async {
     final inbox = await client.selectInbox();
-    await save(await _fetchHeaders(client, inbox, await cursor(inbox.path)));
-    if (includeSent) {
-      final sent = await _sentBox(client);
-      if (sent != null) {
-        final selected = await client.selectMailbox(sent);
+    final sent = includeSent ? await _sentBox(client) : null;
+    final plans = <(Mailbox, List<int>, int, int)>[];
+    final since = DateTime.now().subtract(const Duration(days: 21));
+    var total = 0;
+    for (final folder in [inbox, ?sent]) {
+      control?.check();
+      final box = folder == inbox ? inbox : await client.selectMailbox(folder);
+      final validity = box.uidValidity;
+      if (validity == null) throw const MailFailure('邮箱未提供 UIDVALIDITY');
+      final previous = await cursor(box.path);
+      final initial = previous?.$1 != validity;
+      final last = initial ? 0 : previous!.$2;
+      final ids =
+          box.messagesExists == 0 || (!initial && box.uidNext == last + 1)
+          ? <int>[]
+          : await _uids(
+              client,
+              initial ? 'SINCE ${imapDate(since)}' : 'UID ${last + 1}:*',
+              last,
+            );
+      plans.add((
+        box,
+        ids,
+        ids.isEmpty && initial ? max(0, (box.uidNext ?? 1) - 1) : last,
+        validity,
+      ));
+      total += ids.length;
+    }
+    var done = 0;
+    for (final (folder, ids, last, expectedValidity) in plans) {
+      control?.check();
+      progress?.call(done, total, folder.path);
+      final box = await client.selectMailbox(folder);
+      if (box.uidValidity != expectedValidity) {
+        throw const MailFailure('邮箱已重新编号，请继续同步');
+      }
+      _folder = box;
+      if (ids.isEmpty) {
         await save(
-          await _fetchHeaders(client, selected, await cursor(selected.path)),
+          MailboxBatch(
+            box.path,
+            box.uidValidity!,
+            last,
+            [],
+            windowStart: since.toIso8601String(),
+          ),
         );
+      }
+      for (var i = 0; i < ids.length; i += 100) {
+        control?.check();
+        final slice = ids.sublist(i, min(i + 100, ids.length));
+        final headers = await _headers(client, box, slice);
+        await save(
+          MailboxBatch(
+            box.path,
+            box.uidValidity!,
+            slice.last,
+            headers,
+            windowStart: since.toIso8601String(),
+          ),
+        );
+        done += slice.length;
+        progress?.call(done, total, box.path);
       }
     }
   });
 
-  Future<MailboxBatch> _fetchHeaders(
+  Future<List<int>> _uids(ImapClient client, String criteria, int lower) async {
+    final result = await client.uidSearchMessages(searchCriteria: criteria);
+    return (result.matchingSequence?.toList() ?? [])
+        .where((uid) => uid > lower)
+        .toList()
+      ..sort();
+  }
+
+  Future<List<MailHeader>> _headers(
     ImapClient client,
     Mailbox box,
-    (int, int)? previous,
-  ) async {
-    final validity = box.uidValidity;
-    if (validity == null) throw const MailFailure('服务器未提供 UIDVALIDITY');
-    final initial = previous?.$1 != validity;
-    final last = initial ? 0 : previous!.$2;
-    if (box.messagesExists == 0 || (!initial && box.uidNext == last + 1)) {
-      return MailboxBatch(box.path, validity, last, []);
-    }
-    final search = await client.uidSearchMessages(
-      searchCriteria: initial
-          ? '${max(1, box.messagesExists - 299)}:*'
-          : 'UID ${last + 1}:*',
+    List<int> ids, {
+    bool history = false,
+  }) async {
+    final sequence = MessageSequence.fromIds(ids, isUid: true);
+    final data = await client.uidFetchMessages(sequence, headerFields);
+    control?.check();
+    final structures = await client.uidFetchMessages(
+      sequence,
+      '(UID BODYSTRUCTURE)',
     );
-    final ids =
-        (search.matchingSequence?.toList() ?? <int>[])
-            .where((uid) => uid > last)
-            .toList()
-          ..sort();
-    final selected = initial && ids.length > 300
-        ? ids.sublist(ids.length - 300)
-        : ids.take(300).toList();
-    final headers = <MailHeader>[];
-    for (var i = 0; i < selected.length; i += 50) {
-      final batch = selected.sublist(i, min(i + 50, selected.length));
-      final result = await client.uidFetchMessages(
-        MessageSequence.fromIds(batch, isUid: true),
-        '(UID BODY.PEEK[HEADER.FIELDS (DATE SUBJECT FROM TO CC MESSAGE-ID REFERENCES IN-REPLY-TO)])',
-      );
-      headers.addAll(
-        result.messages
-            .where((m) => batch.contains(m.uid))
-            .map((m) => MailHeader.fromMime(box, m)),
-      );
-    }
-    return MailboxBatch(
-      box.path,
-      validity,
-      selected.lastOrNull ?? last,
-      headers,
-    );
+    final names = {
+      for (final m in structures.messages)
+        m.uid: [for (final a in _attachments(m.body)) a.name],
+    };
+    return [
+      for (final m in data.messages)
+        if (ids.contains(m.uid))
+          MailHeader.fromMime(box, m, names[m.uid] ?? [], history),
+    ];
   }
+
+  Future<void> backfill(
+    Future<(int, int)?> Function(String) cursor,
+    Future<String?> Function(String, int) marker,
+    Future<void> Function(MailboxBatch) save,
+    Future<bool> Function() eligible,
+  ) => _imap((client) async {
+    final inbox = await client.selectInbox();
+    final sent = await _sentBox(client);
+    var budget = 500;
+    for (final folder in [inbox, ?sent]) {
+      if (budget == 0 || !await eligible()) break;
+      final box = await client.selectMailbox(folder);
+      final high = await cursor(box.path);
+      if (high == null || box.uidValidity != high.$1) continue;
+      final mark = (await marker(box.path, high.$1))?.split('|');
+      final before =
+          DateTime.tryParse(mark?.first ?? '') ??
+          DateTime.now().subtract(const Duration(days: 21));
+      final start = before.subtract(const Duration(days: 21));
+      final ceiling = mark != null && mark.length > 1
+          ? int.tryParse(mark.last)
+          : null;
+      final ids = (await _uids(
+        client,
+        'SINCE ${imapDate(start)} BEFORE ${imapDate(before)}${ceiling == null ? '' : ' UID 1:$ceiling'}',
+        0,
+      )).reversed.toList();
+      final chosen = ids.take(budget).toList();
+      if (chosen.isEmpty) {
+        await save(
+          MailboxBatch(
+            box.path,
+            high.$1,
+            high.$2,
+            [],
+            historyMark: start.toIso8601String(),
+          ),
+        );
+      }
+      for (var i = 0; i < chosen.length; i += 100) {
+        control?.check();
+        if (!await eligible()) return;
+        final slice = chosen.sublist(i, min(i + 100, chosen.length));
+        final headers = await _headers(client, box, slice, history: true);
+        final next = slice.last == ids.last
+            ? start.toIso8601String()
+            : '${before.toIso8601String()}|${slice.last - 1}';
+        await save(
+          MailboxBatch(box.path, high.$1, high.$2, headers, historyMark: next),
+        );
+      }
+      budget -= chosen.length;
+    }
+  });
 
   Future<Mailbox?> _sentBox(ImapClient client) async {
     final boxes = await client.listMailboxes();
@@ -365,13 +576,7 @@ class WeeklyMailClient {
     return message;
   }
 
-  Future<MailContent> content(
-    MailHeader header, {
-    bool plain = true,
-    bool html = true,
-  }) => _imap((client) async {
-    final message = await _structure(client, header);
-    final body = message.body;
+  List<MailAttachment> _attachments(BodyPart? body) {
     final attachments = <MailAttachment>[];
     final parts = <BodyPart>[?body];
     for (var i = 0; i < parts.length; i++) {
@@ -397,6 +602,17 @@ class WeeklyMailClient {
       }
     }
 
+    return attachments;
+  }
+
+  Future<MailContent> content(
+    MailHeader header, {
+    bool plain = true,
+    bool html = true,
+  }) => _imap((client) async {
+    final message = await _structure(client, header);
+    final body = message.body;
+    final attachments = _attachments(body);
     Future<String> readText(MediaSubtype type) async {
       final part = body?.findFirst(type);
       if (part == null ||
@@ -453,6 +669,7 @@ class WeeklyMailClient {
     var carry = '';
     try {
       for (var offset = 0; offset < attachment.size; offset += chunkSize) {
+        control?.check();
         final size = min(chunkSize, attachment.size - offset);
         final response = await client.uidFetchMessage(
           header.uid,

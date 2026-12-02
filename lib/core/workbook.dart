@@ -50,8 +50,26 @@ class RowChange {
   final String after;
 }
 
+List<int> administrativeWeeks(String name) {
+  final m = RegExp(
+    r'第\s*(\d{1,2})(?:\s*[-－—~～至]\s*(\d{1,2}))?\s*周',
+  ).firstMatch(name);
+  if (m == null) return [];
+  final start = int.parse(m[1]!);
+  final end = int.parse(m[2] ?? m[1]!);
+  if (start < 1 || end > 53 || end < start) return [];
+  return [for (int n = start; n <= end; n++) n];
+}
+
 class WeeklyWorkbook {
-  const WeeklyWorkbook(this.week, this.rows);
+  const WeeklyWorkbook(
+    this.week,
+    this.rows, {
+    this.sheetPath = sheetEntry,
+    this.coveredWeeks = const [],
+  });
+  final String sheetPath;
+  final List<int> coveredWeeks;
 
   final int week;
   final List<TaskRow> rows;
@@ -60,9 +78,74 @@ class WeeklyWorkbook {
     final input = InputFileStream(path);
     try {
       final entries = ZipDecoder().decodeStream(input);
-      final sheet = _readXml(entries, sheetEntry);
-      if (sheet == null) throw const FormatException('找不到工作表 sheet1.xml');
-      return parse(sheet, _readXml(entries, stringsEntry), aliases, week: week);
+      final shared = _readXml(entries, stringsEntry);
+      final book = _readXml(entries, 'xl/workbook.xml');
+      final rels = _readXml(entries, 'xl/_rels/workbook.xml.rels');
+      final names = <String, String>{};
+      String? activePath;
+      if (book != null && rels != null) {
+        final targets = {
+          for (final r in XmlDocument.parse(
+            rels,
+          ).descendantElements.where((r) => r.name.local == 'Relationship'))
+            r.getAttribute('Id'): r.getAttribute('Target'),
+        };
+        final index = XmlDocument.parse(book);
+        final view = index.descendantElements
+            .where((e) => e.name.local == 'workbookView')
+            .firstOrNull;
+        final active = int.tryParse(view?.getAttribute('activeTab') ?? '');
+        for (final (i, sheet)
+            in index.descendantElements
+                .where((e) => e.name.local == 'sheet')
+                .indexed) {
+          final id = sheet.attributes
+              .where((a) => a.name.local == 'id')
+              .firstOrNull
+              ?.value;
+          final target = targets[id];
+          if (target == null) continue;
+          final path = Uri.parse(
+            '/xl/workbook.xml',
+          ).resolve(target).path.substring(1);
+          if (i == active) activePath = path;
+          names[path] = sheet.getAttribute('name') ?? '';
+        }
+      }
+      final paths = entries.files
+          .where(
+            (e) => RegExp(r'^xl/worksheets/sheet\d+\.xml$').hasMatch(e.name),
+          )
+          .map((e) => e.name)
+          .toList();
+      final preferred = <String>{
+        if (week != null)
+          ...names.keys.where(
+            (p) => administrativeWeeks(names[p]!).contains(week),
+          ),
+        ?activePath,
+        ...names.keys.toList().reversed,
+        ...paths,
+      };
+      for (final entry in preferred) {
+        final sheetWeeks = administrativeWeeks(names[entry] ?? '');
+        final data = _readXml(entries, entry);
+        if (data == null) continue;
+        try {
+          final parsed = parse(
+            data,
+            shared,
+            aliases,
+            week: week,
+            sheetWeeks: sheetWeeks,
+            sheetPath: entry,
+          );
+          return parsed;
+        } on FormatException {
+          continue;
+        }
+      }
+      throw const FormatException('未找到含负责人、周次和进度列的工作表');
     } finally {
       input.closeSync();
     }
@@ -73,6 +156,8 @@ class WeeklyWorkbook {
     String? sharedStrings,
     Set<String> aliases, {
     int? week,
+    List<int> sheetWeeks = const [],
+    String sheetPath = sheetEntry,
   }) {
     final strings = sharedStrings == null
         ? <String>[]
@@ -150,15 +235,33 @@ class WeeklyWorkbook {
             candidateTitle ??= entry.key;
           }
           final match = RegExp(r'第?\s*(\d+)\s*周\s*进度').firstMatch(label);
-          final foundWeek = int.tryParse(match?.group(1) ?? '');
-          if (foundWeek != null) candidateHistory[foundWeek] = entry.key;
-          if (foundWeek == null || (week != null && week != foundWeek)) {
-            continue;
+          final rangeWeeks = label.contains('进度')
+              ? administrativeWeeks(label)
+              : <int>[];
+          final explicit = int.tryParse(match?.group(1) ?? '');
+          final generic = RegExp(
+            r'^(?:本周|当周|工作|落实|任务|本周落实)?进度(?:情况)?$',
+          ).hasMatch(label);
+          final identified = rangeWeeks.isNotEmpty
+              ? rangeWeeks
+              : explicit != null
+              ? [explicit]
+              : generic
+              ? sheetWeeks
+              : <int>[];
+          for (final w in identified.where((w) => w >= 1 && w <= 53)) {
+            candidateHistory[w] = entry.key;
           }
-          if (candidateWeek == null || foundWeek > candidateWeek) {
-            candidateWeek = foundWeek;
-            candidateProgress = entry.key;
-          }
+        }
+        final preferredWeek = week ?? sheetWeeks.lastOrNull;
+        if (preferredWeek != null &&
+            candidateHistory.containsKey(preferredWeek)) {
+          candidateWeek = preferredWeek;
+        } else if (week == null && candidateHistory.isNotEmpty) {
+          candidateWeek = candidateHistory.keys.last;
+        }
+        if (candidateWeek != null) {
+          candidateProgress = candidateHistory[candidateWeek];
         }
         if (candidateOwner != null && candidateProgress != null) {
           labels.addAll(cells);
@@ -229,7 +332,12 @@ class WeeklyWorkbook {
     if (header == null || week == null) {
       throw const FormatException('前十五行未找到负责人和对应周次的进度表头');
     }
-    return WeeklyWorkbook(week, List.unmodifiable(result));
+    return WeeklyWorkbook(
+      week,
+      List.unmodifiable(result),
+      sheetPath: sheetPath,
+      coveredWeeks: {week, ...sheetWeeks}.toList()..sort(),
+    );
   }
 }
 
@@ -317,8 +425,9 @@ String patchWorksheet(String sheet, Iterable<RowChange> changes) {
 void writePatchedWorkbook(
   String source,
   String target,
-  List<RowChange> changes,
-) {
+  List<RowChange> changes, [
+  String sheetPath = sheetEntry,
+]) {
   if (File(source).absolute.path == File(target).absolute.path) {
     throw ArgumentError('请选择新的输出文件');
   }
@@ -327,14 +436,14 @@ void writePatchedWorkbook(
   final staging = File('$target.part');
   try {
     final archive = ZipDecoder().decodeStream(input);
-    final sheet = _readXml(archive, sheetEntry);
+    final sheet = _readXml(archive, sheetPath);
     if (sheet == null) throw const FormatException('找不到工作表 sheet1.xml');
     final patched = patchWorksheet(sheet, changes);
     final output = OutputFileStream(staging.path);
     try {
       final encoder = ZipEncoder()..startEncode(output);
       for (final entry in archive) {
-        final data = entry.name == sheetEntry
+        final data = entry.name == sheetPath
             ? (ArchiveFile.bytes(entry.name, utf8.encode(patched))
                 ..mode = entry.mode
                 ..lastModTime = entry.lastModTime)

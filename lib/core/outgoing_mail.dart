@@ -17,7 +17,11 @@ class OutgoingMail {
   final MailAccount account;
   final String password;
 
-  Future<void> send(File message, List<MailAddress> recipients) async {
+  Future<void> send(
+    File message,
+    List<MailAddress> recipients, {
+    void Function(double)? onProgress,
+  }) async {
     _TlsLines? wire;
     var finalMarkerStarted = false;
     try {
@@ -42,8 +46,21 @@ class OutgoingMail {
         await wire.smtp('RCPT TO:<${_mailbox(recipient.email)}>', {250, 251});
       }
       await wire.smtp('DATA', {354});
+      final total = await message.length();
+      var sent = 0;
+      final clock = Stopwatch()..start();
+      onProgress?.call(0);
       await wire.socket
-          .addStream(message.openRead())
+          .addStream(
+            message.openRead().map((bytes) {
+              sent += bytes.length;
+              if (clock.elapsedMilliseconds >= 120 || sent == total) {
+                onProgress?.call(sent / total);
+                clock.reset();
+              }
+              return bytes;
+            }),
+          )
           .timeout(const Duration(minutes: 10));
       finalMarkerStarted = true;
       await wire.write('.');
@@ -103,7 +120,7 @@ Future<void> writeMime({
   required List<MailAddress> cc,
   required String body,
   required String trackingId,
-  required File attachment,
+  required File? attachment,
   List<File> extras = const [],
 }) async {
   final messageId = '<weekly-$trackingId@${account.email.split('@').last}>';
@@ -144,6 +161,10 @@ Future<void> writeMime({
       .replaceAll(RegExp(r'\r?\n'), '\r\n');
   final output = destination.openWrite();
   try {
+    if (attachment == null && extras.isEmpty) {
+      output.write('${headers.join('\r\n')}\r\n\r\n$encodedText\r\n');
+      return;
+    }
     final contentHeaders = headers.where(
       (h) => h.toLowerCase().startsWith('content-'),
     );
@@ -156,7 +177,7 @@ Future<void> writeMime({
       'Content-Type: multipart/mixed; boundary="$boundary"\r\n\r\n'
       '--$boundary\r\n${contentHeaders.join('\r\n')}\r\n\r\n$encodedText\r\n',
     );
-    for (final file in [attachment, ...extras]) {
+    for (final file in [?attachment, ...extras]) {
       final name = file.uri.pathSegments.last;
       final encoded = Uri.encodeComponent(
         name,
@@ -166,6 +187,11 @@ Future<void> writeMime({
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'jpg' || 'jpeg' => 'image/jpeg',
         'png' => 'image/png',
+        'gif' => 'image/gif',
+        'bmp' => 'image/bmp',
+        'heic' => 'image/heic',
+        'heif' => 'image/heif',
+        'avif' => 'image/avif',
         'webp' => 'image/webp',
         'pdf' => 'application/pdf',
         _ => 'application/octet-stream',

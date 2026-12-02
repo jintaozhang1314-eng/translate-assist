@@ -23,13 +23,26 @@ const _amber = Color(0xFFD97706);
 final sessionProvider = Provider<WeeklySession>((ref) {
   final session = WeeklySession();
   ref.onDispose(session.dispose);
-  unawaited(session.initialize());
+  unawaited(
+    session.initialize().then((_) async {
+      if (_router.routerDelegate.currentConfiguration.uri.path == '/') {
+        await session.startIfDue();
+      }
+    }),
+  );
   return session;
 });
 
 final _router = GoRouter(
   routes: [
     GoRoute(path: '/', builder: (_, _) => const _Home()),
+    GoRoute(
+      path: '/week/:week',
+      builder: (_, state) => _WeekPage(
+        int.tryParse(state.pathParameters['week']!) ?? 0,
+        state.uri.queryParameters['account'],
+      ),
+    ),
     GoRoute(path: '/bind', builder: (_, _) => const _Bind()),
     GoRoute(
       path: '/task/:row',
@@ -40,15 +53,41 @@ final _router = GoRouter(
   ],
 );
 
-void main() => runApp(const ProviderScope(child: WeeklyApp()));
+void openNotifiedWeek(Map<String, dynamic> data) {
+  _router.go(
+    Uri(
+      path: '/week/${data['week']}',
+      queryParameters: {'account': data['account'] as String},
+    ).toString(),
+  );
+}
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  Future<void> openArrival() async {
+    final data = await WeeklySession.alerts.invokeMapMethod<String, dynamic>(
+      'takeOpen',
+    );
+    if (data != null) openNotifiedWeek(data);
+  }
+
+  WeeklySession.alerts.setMethodCallHandler((call) async {
+    if (call.method == 'open') await openArrival();
+  });
+  runApp(const ProviderScope(child: WeeklyApp()));
+  WidgetsBinding.instance.addPostFrameCallback((_) => openArrival());
+}
 
 @pragma('vm:entry-point')
-Future<void> weeklyBackground() async {
+Future<void> weeklyBackground() => _runWorker(false);
+@pragma('vm:entry-point')
+Future<void> weeklyHistory() => _runWorker(true);
+Future<void> _runWorker(bool history) async {
   WidgetsFlutterBinding.ensureInitialized();
   final session = WeeklySession();
   var ok = false;
   try {
-    ok = await session.automaticSync();
+    ok = await session.automaticSync(history: history);
   } finally {
     try {
       await session.closeCache();
@@ -124,14 +163,19 @@ class _Home extends ConsumerStatefulWidget {
 
 class _HomeState extends ConsumerState<_Home> {
   int tab = 0;
+  Timer? clock;
   late final AppLifecycleListener lifecycle;
   @override
   void initState() {
     super.initState();
+    clock = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
     lifecycle = AppLifecycleListener(
       onResume: () {
         if (ModalRoute.of(context)?.isCurrent == true && tab == 0) {
-          ref.read(sessionProvider).refreshAfterBackground();
+          final session = ref.read(sessionProvider);
+          session.refreshAfterBackground().then((_) => session.startIfDue());
         }
       },
     );
@@ -139,6 +183,7 @@ class _HomeState extends ConsumerState<_Home> {
 
   @override
   void dispose() {
+    clock?.cancel();
     lifecycle.dispose();
     super.dispose();
   }
@@ -154,23 +199,38 @@ class _HomeState extends ConsumerState<_Home> {
           actions: [
             if (tab == 0)
               FilledButton.tonalIcon(
-                label: const Text('检索邮件'),
-                onPressed: session.busy
+                label: Text(
+                  session.readingHeaders
+                      ? '索引中 ${_count(session.indexed)} / ${_count(session.total)}'
+                      : '检索邮件',
+                ),
+                onPressed:
+                    session.readingHeaders ||
+                        (!session.windowComplete && session.busy)
                     ? null
                     : () {
                         if (session.account == null) {
                           context.push('/bind');
                         } else {
-                          session.sync();
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => _SearchPage(session),
+                            ),
+                          );
                         }
                       },
                 icon: const Icon(Icons.mark_email_unread_outlined),
               ),
           ],
           bottom: session.busy
-              ? const PreferredSize(
-                  preferredSize: Size.fromHeight(3),
-                  child: LinearProgressIndicator(minHeight: 3),
+              ? PreferredSize(
+                  preferredSize: const Size.fromHeight(3),
+                  child: LinearProgressIndicator(
+                    minHeight: 3,
+                    value: session.indexing && session.total > 0
+                        ? (session.indexed / session.total).clamp(0, 1)
+                        : null,
+                  ),
                 )
               : null,
         ),
@@ -204,7 +264,8 @@ class _HomeState extends ConsumerState<_Home> {
 }
 
 class _TaskList extends StatefulWidget {
-  const _TaskList(this.session);
+  const _TaskList(this.session, {this.weekOnly = false});
+  final bool weekOnly;
   final WeeklySession session;
 
   @override
@@ -235,29 +296,108 @@ class _TaskListState extends State<_TaskList> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
       children: [
-        Row(
-          children: [
-            PopupMenuButton<int>(
-              enabled: !session.busy && session.weeks.isNotEmpty,
-              onSelected: session.selectWeek,
-              itemBuilder: (context) => [
-                for (final week in session.weeks)
-                  PopupMenuItem(value: week, child: Text('第 $week 周')),
+        if (!widget.weekOnly) ...[
+          Text(
+            session.latestWeek == null
+                ? '当前最新：尚无周表'
+                : '当前最新：第${session.latestWeek}周 · 来源 ${session.latestSource} · ${_monthDay(session.latestDate!)}',
+          ),
+          if (session.indexing)
+            ExpansionTile(
+              title: Text(
+                '已同步 ${_count(session.indexed)} / ${_count(session.total)} 封',
+              ),
+              children: [
+                ListTile(
+                  title: Text(session.syncFolder),
+                  trailing: TextButton(
+                    onPressed: session.cancelSync,
+                    child: const Text('取消同步'),
+                  ),
+                ),
               ],
-              child: _Chip(
-                week == null ? '本周' : '第 $week 周',
-                _blue,
-                icon: Icons.keyboard_arrow_down,
+            ),
+          if (session.account != null && !session.busy)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => session.sync(),
+                icon: const Icon(Icons.sync),
+                label: Text(
+                  session.notice?.contains('可继续') == true ? '继续同步' : '同步新增邮件',
+                ),
               ),
             ),
-            const Spacer(),
-            TextButton.icon(
-              onPressed: session.busy ? null : () => _import(context, session),
-              icon: const Icon(Icons.file_open_outlined, size: 17),
-              label: const Text('导入周表'),
+          if (session.missingThisWeek(DateTime.now()))
+            _Panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('本周任务表尚未收到'),
+                  Wrap(
+                    children: [
+                      TextButton(
+                        onPressed: session.busy
+                            ? null
+                            : () => _import(context, session),
+                        child: const Text('手动导入'),
+                      ),
+                      TextButton(
+                        onPressed: session.busy
+                            ? null
+                            : () => _chooseWeek(context, session),
+                        child: const Text('指定周次'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ],
-        ),
+          if (!session.missingThisWeek(DateTime.now()))
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: session.busy
+                    ? null
+                    : () => _chooseWeek(context, session),
+                child: const Text('指定周次'),
+              ),
+            ),
+        ],
+        if (week != null && session.manualNotes.containsKey(week))
+          TextFormField(
+            key: ValueKey('notes-$week'),
+            initialValue: session.manualNotes[week],
+            maxLines: 3,
+            decoration: InputDecoration(labelText: '第 $week 周记事'),
+            onChanged: (value) => session.saveWeekNote(week, value),
+          ),
+        if (!widget.weekOnly)
+          Row(
+            children: [
+              PopupMenuButton<int>(
+                enabled: !session.busy && session.weeks.isNotEmpty,
+                onSelected: session.selectWeek,
+                itemBuilder: (context) => [
+                  for (final week in session.weeks)
+                    PopupMenuItem(value: week, child: Text('第 $week 周')),
+                ],
+                child: _Chip(
+                  week == null ? '本周' : '第 $week 周',
+                  _blue,
+                  icon: Icons.keyboard_arrow_down,
+                ),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                onPressed: session.busy
+                    ? null
+                    : () => _import(context, session),
+                icon: const Icon(Icons.file_open_outlined, size: 17),
+                label: const Text('导入周表'),
+              ),
+            ],
+          ),
         const SizedBox(height: 22),
         const Text(
           '我的任务',
@@ -414,6 +554,180 @@ Future<void> _import(BuildContext context, WeeklySession session) async {
   }
 }
 
+String _count(int n) =>
+    n.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
+String _monthDay(DateTime date) =>
+    '${date.month.toString().padLeft(2, '0')}/${date.day.toString().padLeft(2, '0')}';
+Future<void> _chooseWeek(BuildContext context, WeeklySession session) async {
+  var number = '';
+  final selected = await showDialog<int>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('指定行政周次'),
+      content: TextField(
+        keyboardType: TextInputType.number,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: '周次（1–53）'),
+        onChanged: (v) => number = v,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, int.tryParse(number) ?? 0),
+          child: const Text('保存'),
+        ),
+      ],
+    ),
+  );
+  if (selected != null) await session.makeWeek(selected);
+}
+
+class _WeekPage extends ConsumerStatefulWidget {
+  const _WeekPage(this.week, this.account);
+  final int week;
+  final String? account;
+  @override
+  ConsumerState<_WeekPage> createState() => _WeekPageState();
+}
+
+class _WeekPageState extends ConsumerState<_WeekPage> {
+  (int, String?)? attempted;
+  bool failed = false;
+  @override
+  Widget build(BuildContext context) {
+    final session = ref.watch(sessionProvider);
+    final target = (widget.week, widget.account);
+    return ListenableBuilder(
+      listenable: session,
+      builder: (ctx, _) {
+        if (session.indexing && attempted != target) session.cancelSync();
+        if (session.initialized && !session.busy && attempted != target) {
+          attempted = target;
+          failed = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) async {
+            if (!mounted) return;
+            final opened = await session.openStoredWeek(target.$1, target.$2);
+            if (mounted && attempted == target) {
+              setState(() => failed = !opened);
+            }
+          });
+        }
+        final valid =
+            attempted == target &&
+            !failed &&
+            widget.account == (session.account?.cacheKey ?? 'manual');
+        return Scaffold(
+          appBar: AppBar(
+            title: Text('第${widget.week}周任务列表'),
+            leading: BackButton(onPressed: () => context.go('/')),
+          ),
+          body:
+              valid &&
+                  session.chosenWeek == widget.week &&
+                  session.workbook != null
+              ? _TaskList(session, weekOnly: true)
+              : Center(child: Text(failed ? '当前邮箱没有该周表' : '正在读取该周任务…')),
+        );
+      },
+    );
+  }
+}
+
+class _SearchPage extends StatefulWidget {
+  const _SearchPage(this.session);
+  final WeeklySession session;
+  @override
+  State<_SearchPage> createState() => _SearchPageState();
+}
+
+class _SearchPageState extends State<_SearchPage> {
+  String query = '';
+  List<MailHeader> books = [];
+  List<(String, String)> excerpts = [];
+  int request = 0;
+  bool ready = false;
+  @override
+  void initState() {
+    super.initState();
+    _search('');
+  }
+
+  Future<void> _search(String text) async {
+    final id = ++request;
+    final hits = await widget.session.searchBooks(text);
+    if (!mounted || id != request) return;
+    setState(() {
+      query = text;
+      books = hits;
+      excerpts = [];
+      ready = false;
+    });
+    final materials = await widget.session.searchIndexed(text);
+    if (mounted && id == request) {
+      setState(() {
+        excerpts = materials;
+        ready = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.session;
+    return Scaffold(
+      appBar: AppBar(title: const Text('检索邮件')),
+      body: ListenableBuilder(
+        listenable: s,
+        builder: (_, _) => ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextField(
+              decoration: const InputDecoration(labelText: '邮件主题、附件名或素材关键词'),
+              onChanged: _search,
+            ),
+            for (final h in books)
+              ListTile(
+                leading: const Icon(Icons.table_chart_outlined),
+                title: Text(h.subject),
+                subtitle: Text(h.attachments.join(' · ')),
+                onTap: s.busy
+                    ? null
+                    : () async {
+                        if (await s.openCandidate(h) && context.mounted) {
+                          Navigator.pop(context);
+                        }
+                      },
+              ),
+            for (final e in excerpts)
+              ListTile(title: Text(e.$1), subtitle: Text(e.$2)),
+            if (ready && books.isEmpty && excerpts.isEmpty)
+              Text(s.windowComplete ? '已检索，确无匹配' : '该时间段尚未索引'),
+            TextButton(
+              onPressed: s.busy || s.backfilling
+                  ? null
+                  : () async {
+                      await s.expandHistory();
+                      if (mounted) await _search(query);
+                    },
+              child: Text(
+                s.backfilling
+                    ? '正在回填历史邮件…'
+                    : s.expanded
+                    ? '已包含历史索引 · 继续扩大范围'
+                    : '仅检索最近 21 天 · 扩大范围',
+              ),
+            ),
+            if (s.notice != null) _Notice(s.notice!),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _History extends StatelessWidget {
   const _History(this.session, this.onSelected);
   final WeeklySession session;
@@ -481,6 +795,12 @@ class _SettingsState extends State<_Settings> {
             trailing: const Icon(Icons.chevron_right),
             onTap: session.busy ? null : () => context.push('/bind'),
           ),
+        ),
+        ListTile(
+          leading: const Icon(Icons.notifications_outlined),
+          title: const Text('开启通知'),
+          subtitle: const Text('新周表采集成功时通知'),
+          onTap: () => WeeklySession.alerts.invokeMethod('settings'),
         ),
         const SizedBox(height: 20),
         const Text(
@@ -758,9 +1078,10 @@ class _BindState extends ConsumerState<_Bind> {
                           context.mounted) {
                         password.clear();
                         context.pop();
+                        unawaited(session.afterBind());
                       }
                     },
-              child: Text(session.busy ? '正在验证与同步…' : '验证并绑定'),
+              child: Text(session.busy ? '正在验证邮箱…' : '验证并绑定'),
             ),
           ],
         ),
@@ -794,6 +1115,138 @@ class _ServerFields extends StatelessWidget {
       ),
     ],
   );
+}
+
+class _AttachmentPicker extends StatelessWidget {
+  const _AttachmentPicker(this.session, {this.imagesOnly = false});
+  final WeeklySession session;
+  final bool imagesOnly;
+  Future<void> _pick(BuildContext context, bool image) async {
+    try {
+      final selected = await FilePicker.pickFiles(
+        type: image ? FileType.image : FileType.any,
+      );
+      if (selected.isEmpty) return;
+      if (selected.any((f) => f.path == null)) throw const FormatException();
+      final ok = await session.addExtras([
+        for (final f in selected) (f.path!, f.name),
+      ]);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ok ? '已加入本周草稿，确认发送时上传' : session.notice ?? '文件读取失败'),
+          ),
+        );
+      }
+    } on Exception {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('无法读取所选文件，请重新选择')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _Panel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          imagesOnly ? '本周答复图片' : '随周表发送的图片和附件',
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        Wrap(
+          spacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: session.busy ? null : () => _pick(context, true),
+              icon: const Icon(Icons.add_photo_alternate_outlined),
+              label: const Text('上传图片'),
+            ),
+            if (!imagesOnly)
+              TextButton.icon(
+                onPressed: session.busy ? null : () => _pick(context, false),
+                icon: const Icon(Icons.attach_file),
+                label: const Text('添加附件'),
+              ),
+          ],
+        ),
+        for (final file in session.extraFiles)
+          if (!imagesOnly || _AttachmentTile.isPhoto(file))
+            _AttachmentTile(
+              file,
+              onRemove: session.busy ? null : () => session.removeExtra(file),
+            ),
+      ],
+    ),
+  );
+}
+
+class _AttachmentTile extends StatelessWidget {
+  const _AttachmentTile(this.file, {this.onRemove});
+  final File file;
+  final VoidCallback? onRemove;
+  static bool isPhoto(File file) => RegExp(
+    r'\.(?:png|jpe?g|gif|bmp|webp|heic|heif|avif)$',
+    caseSensitive: false,
+  ).hasMatch(file.path);
+  @override
+  Widget build(BuildContext context) {
+    final photo = isPhoto(file);
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: photo
+          ? Image.file(
+              file,
+              width: 54,
+              height: 54,
+              cacheWidth: 128,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => const Icon(Icons.image_outlined),
+            )
+          : const Icon(Icons.attach_file),
+      title: Text(
+        file.uri.pathSegments.last,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      onTap: !photo
+          ? null
+          : () => showDialog<void>(
+              context: context,
+              builder: (ctx) => Dialog(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: InteractiveViewer(
+                        child: Image.file(
+                          file,
+                          cacheWidth: 1600,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, _, _) =>
+                              const Text('当前设备无法预览此格式，仍可随信发送'),
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('关闭预览'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+      trailing: onRemove == null
+          ? null
+          : IconButton(
+              onPressed: onRemove,
+              tooltip: '移除附件',
+              icon: const Icon(Icons.close),
+            ),
+    );
+  }
 }
 
 class _Detail extends ConsumerWidget {
@@ -852,6 +1305,8 @@ class _Detail extends ConsumerWidget {
                           ),
                       ],
                     ),
+                    const SizedBox(height: 12),
+                    _AttachmentPicker(session, imagesOnly: true),
                     const SizedBox(height: 18),
                     const Text(
                       '历史进度',
@@ -1344,69 +1799,7 @@ class _EditorState extends ConsumerState<_Editor> {
                 ),
               ),
               const SizedBox(height: 12),
-              _Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      '随周表寄出的附件',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    Wrap(
-                      children: [
-                        for (final image in [false, true])
-                          TextButton.icon(
-                            onPressed: session.busy
-                                ? null
-                                : () async {
-                                    try {
-                                      final picks = await FilePicker.pickFiles(
-                                        type: image
-                                            ? FileType.image
-                                            : FileType.any,
-                                      );
-                                      if (picks.isEmpty) return;
-                                      if (picks.any((f) => f.path == null)) {
-                                        throw const FormatException();
-                                      }
-                                      await session.addExtras([
-                                        for (final f in picks)
-                                          (f.path!, f.name),
-                                      ]);
-                                    } on Exception {
-                                      if (context.mounted) {
-                                        ScaffoldMessenger.of(
-                                          context,
-                                        ).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('无法读取所选文件，请重新选择'),
-                                          ),
-                                        );
-                                      }
-                                    }
-                                  },
-                            icon: Icon(
-                              image ? Icons.image_outlined : Icons.attach_file,
-                            ),
-                            label: Text(image ? '添加图片' : '添加附件'),
-                          ),
-                      ],
-                    ),
-                    for (final file in session.extraFiles)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(file.uri.pathSegments.last),
-                        trailing: IconButton(
-                          tooltip: '移除附件',
-                          icon: const Icon(Icons.close),
-                          onPressed: session.busy
-                              ? null
-                              : () => session.removeExtra(file),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
+              _AttachmentPicker(session),
               if (session.notice case final notice?) _Notice(notice),
             ],
           ),
@@ -1543,6 +1936,7 @@ class _Review extends ConsumerStatefulWidget {
 }
 
 class _ReviewState extends ConsumerState<_Review> {
+  bool bodyOnly = false;
   var acknowledged = false;
   var sent = false;
 
@@ -1745,14 +2139,30 @@ class _ReviewState extends ConsumerState<_Review> {
                           '回填 ${draft.changes.where((change) => change.mode != WriteMode.skip).length} 行 · ${(output.lengthSync() / 1048576).toStringAsFixed(1)} MB',
                         ),
                       ),
-                      for (final file in session.extraFiles)
-                        ListTile(
-                          leading: const Icon(Icons.attach_file),
-                          title: Text(file.uri.pathSegments.last),
+                      if (!bodyOnly)
+                        for (final file in session.extraFiles)
+                          _AttachmentTile(file),
+                      if ([
+                        output,
+                        ...session.extraFiles,
+                      ].any((f) => f.lengthSync() > 50 * 1024 * 1024))
+                        SwitchListTile(
+                          title: const Text('附件超过 50 MB，可只发正文'),
+                          value: bodyOnly,
+                          onChanged: sent || session.busy
+                              ? null
+                              : (v) => setState(() => bodyOnly = v),
                         ),
-                      const Text('邮件正文：$workbookCoverNote'),
+                      Text(
+                        bodyOnly
+                            ? '邮件正文：${draft.answer}'
+                            : '邮件正文：$workbookCoverNote',
+                      ),
                       ...[
-                        if (output.lengthSync() > 25 * 1024 * 1024)
+                        if ([
+                          output,
+                          ...session.extraFiles,
+                        ].any((f) => f.lengthSync() > 25 * 1024 * 1024))
                           const _Notice('附件超过 25 MB，建议连接 Wi-Fi 后发送。'),
                         if (draft.bodyNote case final note?) _Notice(note),
                         for (final change in draft.changes)
@@ -1801,7 +2211,15 @@ class _ReviewState extends ConsumerState<_Review> {
                             : (value) =>
                                   setState(() => acknowledged = value == true),
                       ),
-                    if (session.busy) const LinearProgressIndicator(),
+                    if (session.uploadFraction case final value?) ...[
+                      LinearProgressIndicator(value: value),
+                      Text(
+                        value >= 1
+                            ? '已上传，等待邮箱确认'
+                            : '正在上传邮件及附件 ${(value * 100).floor()}%',
+                      ),
+                    ] else if (session.busy)
+                      const LinearProgressIndicator(),
                   ],
                 ),
           bottomNavigationBar: plan == null
@@ -1827,8 +2245,10 @@ class _ReviewState extends ConsumerState<_Review> {
                                     context: context,
                                     builder: (context) => AlertDialog(
                                       title: const Text('确认发送邮件？'),
-                                      content: const Text(
-                                        '将回填后的 Excel 周表及所选附件发至已核对的收件人。',
+                                      content: Text(
+                                        bodyOnly
+                                            ? '本次只发送答复正文，周表可另行导出。'
+                                            : '将回填后的 Excel 周表及所选附件发至已核对的收件人。',
                                       ),
                                       actions: [
                                         TextButton(
@@ -1845,7 +2265,9 @@ class _ReviewState extends ConsumerState<_Review> {
                                     ),
                                   );
                                   if (confirmed != true || !mounted) return;
-                                  final ok = await session.send();
+                                  final ok = await session.send(
+                                    bodyOnly: bodyOnly,
+                                  );
                                   if (ok && mounted) {
                                     setState(() => sent = true);
                                   }

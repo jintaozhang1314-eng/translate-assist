@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -97,16 +98,22 @@ class WeeklySession extends ChangeNotifier {
   static const scheduleChannel = MethodChannel('weekly_task/schedule');
   int intervalMinutes = 0;
   int? materialRow;
+  double? uploadFraction;
   String? lastRetrieved;
   final List<File> extraFiles = [];
   bool _background = false;
   Future<void> closeCache() async => _cache?.close();
-  Future<bool> automaticSync() async {
+  Future<bool> automaticSync({bool history = false}) async {
     _background = true;
     await initialize();
     if (!initialized || _cache == null) return false;
-    if (account == null || intervalMinutes == 0) return true;
-    return sync();
+    if (account == null ||
+        (history
+            ? await _cache!.setting(_key, 'history_pending') != 'yes'
+            : intervalMinutes == 0)) {
+      return true;
+    }
+    return sync(history: history);
   }
 
   WeeklyMailClient get mail => WeeklyMailClient(account!, _password!);
@@ -116,11 +123,102 @@ class WeeklySession extends ChangeNotifier {
   String get _draftKey => 'draft:$_fileKey';
   String get _optOutKey => 'cc:$_fileKey';
 
-  List<int> get weeks => {
-    for (final header in headers)
-      if (header.week case final int week when week >= 1 && week <= 53) week,
-    ?chosenWeek,
-  }.toList()..sort((a, b) => b.compareTo(a));
+  Map<int, Map<String, dynamic>> catalog = {};
+  final Map<int, String> manualNotes = {};
+  static const alerts = MethodChannel('weekly_task/arrivals');
+  SyncControl? _syncControl;
+  bool get indexing => _syncControl != null;
+  bool readingHeaders = false;
+  int indexed = 0, total = 0;
+  bool windowComplete = false, expanded = false;
+  String syncFolder = '';
+  int? get latestWeek => catalog.keys.firstOrNull;
+  DateTime? get latestDate => latestWeek == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(
+          catalog[latestWeek]!['arrived'] as int,
+        );
+  String get latestSource =>
+      catalog[latestWeek]?['source'] as String? ?? '手动导入';
+  List<int> get weeks =>
+      {...catalog.keys, ...manualNotes.keys, ?chosenWeek}.toList()
+        ..sort((a, b) => b.compareTo(a));
+  bool missingThisWeek(DateTime now) {
+    final monday = DateTime(now.year, now.month, now.day - now.weekday + 1);
+    final last = latestWeek == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(
+            catalog[latestWeek]!['weekStart'] as int? ??
+                latestDate!.millisecondsSinceEpoch,
+          );
+    return !now.isBefore(monday.add(const Duration(hours: 10))) &&
+        (last == null || last.isBefore(monday));
+  }
+
+  Future<bool> makeWeek(int week) => run(() async {
+    if (week < 1 || week > 53) throw const FormatException('周次须在 1 至 53 之间');
+    manualNotes.putIfAbsent(week, () => '');
+    await saveWeekNote(week, manualNotes[week]!);
+    await _selectWeek(week);
+  });
+  Future<void> saveWeekNote(int week, String note) async {
+    manualNotes[week] = note;
+    await _cache!.saveSetting(
+      _key,
+      'manual_notes',
+      jsonEncode({
+        for (final e in manualNotes.entries) e.key.toString(): e.value,
+      }),
+    );
+  }
+
+  Future<List<MailHeader>> searchBooks(String query) async {
+    final since = DateTime.now().subtract(const Duration(days: 21));
+    final source = query.trim().isEmpty
+        ? _orderedHeaders
+        : await _cache!.findHeaders(
+            _key,
+            query,
+            since: expanded ? null : since,
+          );
+    return source
+        .where(
+          (h) =>
+              h.isWorkbookCandidate &&
+              (expanded ||
+                  (!h.historical &&
+                      (h.received ?? h.date)?.isBefore(since) != true)),
+        )
+        .take(40)
+        .toList();
+  }
+
+  Future<List<(String, String)>> searchIndexed(String query) =>
+      _cache!.searchMaterials(
+        _key,
+        _terms(query),
+        since: expanded
+            ? null
+            : DateTime.now().subtract(const Duration(days: 21)),
+      );
+  void cancelSync() => _syncControl?.stop();
+
+  Future<T> _exclusive<T>(String key, Future<T> Function() action) async {
+    final token = DateTime.now().microsecondsSinceEpoch.toString();
+    if (!await _cache!.claimSync(key, token)) {
+      throw const MailFailure('此邮箱已有同步任务，请稍后继续');
+    }
+    final heartbeat = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _cache!.refreshLease(key, token),
+    );
+    try {
+      return await action();
+    } finally {
+      heartbeat.cancel();
+      await _cache!.releaseSync(key, token);
+    }
+  }
 
   List<MailHeader> get _orderedHeaders => headers.toList()
     ..sort(
@@ -146,6 +244,7 @@ class WeeklySession extends ChangeNotifier {
         _password = credential;
       }
       await _loadAccount();
+      await _deliverArrivals();
       await _refreshCacheSize();
     });
     initialized = true;
@@ -193,11 +292,18 @@ class WeeklySession extends ChangeNotifier {
       ..addAll(
         groups == null ? {} : (jsonDecode(groups) as Map).cast<String, bool>(),
       );
+    catalog = await cache.catalog(_key);
+    manualNotes.clear();
+    final notes =
+        jsonDecode(await cache.setting(_key, 'manual_notes') ?? '{}') as Map;
+    for (final e in notes.entries) {
+      manualNotes[int.parse(e.key)] = e.value as String;
+    }
+    windowComplete = await cache.setting(_key, 'window_complete') == 'yes';
+    expanded = await cache.setting(_key, 'expanded') == 'yes';
     headers = await cache.headers(_key);
     final last = int.tryParse(await cache.setting(_key, 'week') ?? '');
-    await _selectWeek(
-      last ?? _orderedHeaders.where((h) => h.week != null).firstOrNull?.week,
-    );
+    await _selectWeek(last ?? latestWeek);
   }
 
   Future<bool> bind(MailAccount value, String password) => run(() async {
@@ -206,82 +312,261 @@ class WeeklySession extends ChangeNotifier {
         password.contains(RegExp(r'[\r\n\x00]'))) {
       throw const FormatException('请检查邮箱、TLS 主机、端口和授权码');
     }
-    await WeeklyMailClient(value, password).verify();
+    await _exclusive(
+      value.cacheKey,
+      () => WeeklyMailClient(value, password).verify(),
+    );
     await _storage.write(key: _passwordStorage, value: password);
     await _storage.write(
       key: _accountStorage,
       value: jsonEncode(value.toJson()),
     );
+    if (account?.cacheKey != value.cacheKey) {
+      headers = [];
+      catalog = {};
+      manualNotes.clear();
+      aliases = {};
+      repliedRows = {};
+      materials = [];
+      review = null;
+      files = null;
+      workbook = null;
+      extraFiles.clear();
+      heading = '';
+      blocks = [const AnswerBlock('')];
+      chosenWeek = null;
+      origin = null;
+      windowComplete = false;
+      expanded = false;
+      lastRetrieved = null;
+    }
     account = value;
     _password = password;
-    await _loadAccount();
-    await scheduleChannel.invokeMethod<void>('set', intervalMinutes);
-    try {
-      await _sync();
-    } on Exception {
-      notice = '邮箱已绑定，首次同步未完成，请点击重新同步';
-    }
+    // Account-specific local state is loaded after the binding screen closes.
   });
+  Future<void> afterBind() async {
+    await run(_loadAccount);
+    await scheduleChannel.invokeMethod('set', intervalMinutes);
+    await sync();
+  }
 
-  Future<bool> sync() => run(_sync);
-
-  Future<void> _sync() async {
-    if (account == null) throw const MailFailure('请先绑定企业邮箱');
-    final cache = _cache!;
-    final token = DateTime.now().microsecondsSinceEpoch.toString();
-    if (!await cache.claimSync(_key, token)) {
-      notice = '已有邮件检索正在运行，请稍后刷新';
-      return;
+  WeeklySession? _historyWorker;
+  Future<bool>? _historyRound;
+  bool get backfilling => _historyRound != null;
+  Future<bool> _runHistoryInBackground() async {
+    final current = _historyRound;
+    if (current != null) return current;
+    final key = _key;
+    final worker = WeeklySession().._background = true;
+    _historyWorker = worker;
+    Future<bool> perform() async {
+      await worker.initialize(storageDirectory: _directory);
+      if (worker.account?.cacheKey != key) return false;
+      final ok = await worker.sync(history: true);
+      if (_key == key) {
+        notice = worker.notice;
+        expanded = worker.expanded;
+        headers = await _cache!.headers(key);
+        notifyListeners();
+      }
+      return ok;
     }
+
+    _historyRound = perform();
+    notifyListeners();
     try {
-      await mail.connected((connection) async {
-        notice = '正在检索收件箱和已发送邮件…';
-        notifyListeners();
-        await connection.sync(
-          (folder) => cache.cursor(_key, folder),
-          (batch) => cache.saveBatch(_key, batch),
-        );
-        headers = await cache.headers(_key);
-        if (await cache.setting(_key, 'alias_override') != 'true') {
-          aliases.addAll(learnAliases(account!.email, _orderedHeaders));
-          await cache.saveSetting(
-            _key,
-            'aliases',
-            jsonEncode(aliases.toList()),
-          );
-        }
-        final latest = _orderedHeaders.where((h) => h.week != null).firstOrNull;
-        if (latest == null) {
-          notice = '最近邮件里未找到周任务表';
-          return;
-        }
-        final nextOrigin = _originFor(latest.week);
-        if (latest.week != chosenWeek ||
-            origin?.messageId != nextOrigin?.messageId ||
-            files == null) {
-          await _selectWeek(latest.week);
-        } else {
-          origin = nextOrigin;
-        }
-        notice = '正在读取第 ${latest.week} 周表格附件…';
-        notifyListeners();
-        try {
-          notice = null;
-          await _syncWorkbook(connection);
-          if (_background && files != null) {
-            await cache.saveSetting(_key, 'week', '${latest.week}');
-          }
-        } finally {
-          await _refreshCacheSize();
-        }
-      });
-      lastRetrieved = DateTime.now().toLocal().toIso8601String();
-      await cache.saveSetting(_key, 'last_retrieved', lastRetrieved!);
-      notice ??= '邮件检索完成';
+      return await _historyRound!;
     } finally {
-      await cache.releaseSync(_key, token);
+      await worker.closeCache();
+      worker.dispose();
+      _historyWorker = null;
+      _historyRound = null;
+      notifyListeners();
     }
   }
+
+  Future<bool> expandHistory() async {
+    if (account == null || busy) return false;
+    await _cache!.saveSetting(_key, 'history_pending', 'yes');
+    await scheduleChannel.invokeMethod<bool>('queueHistory');
+    if (await scheduleChannel.invokeMethod<bool>('historyEligible') != true) {
+      notice = '已保存扩大范围请求，连接 Wi-Fi 且充电时继续';
+      notifyListeners();
+      return false;
+    }
+    return _runHistoryInBackground();
+  }
+
+  Future<void> startIfDue() async {
+    if (account == null || busy || !initialized) return;
+    final last = DateTime.tryParse(lastRetrieved ?? '')?.toLocal();
+    final now = DateTime.now();
+    if (last == null ||
+        now.year != last.year ||
+        now.month != last.month ||
+        now.day != last.day) {
+      if (!await sync()) return;
+    }
+    final pending = await _cache!.setting(_key, 'history_pending');
+    if (pending == 'yes' &&
+        await scheduleChannel.invokeMethod<bool>('historyEligible') == true) {
+      await _runHistoryInBackground();
+    }
+  }
+
+  Future<bool> sync({bool history = false}) async {
+    if (!history && _historyRound != null) {
+      _historyWorker?.cancelSync();
+      await _historyRound;
+    }
+    return run(() async {
+      if (account == null) throw const MailFailure('请先绑定企业邮箱');
+      final cache = _cache!;
+      await _exclusive(_key, () async {
+        final control = SyncControl();
+        _syncControl = control;
+        readingHeaders = true;
+        notifyListeners();
+        final timer = Timer(const Duration(minutes: 5), control.stop);
+        final resumed = history
+            ? 0
+            : int.tryParse(await cache.setting(_key, 'unfinished') ?? '0') ?? 0;
+        indexed = resumed;
+        total = resumed;
+        final client = mail
+          ..control = control
+          ..progress = (done, count, folder) {
+            indexed = resumed + done;
+            total = resumed + count;
+            syncFolder = folder;
+            notifyListeners();
+          };
+        try {
+          await control.guard(
+            client.connected((connection) async {
+              if (history) {
+                Future<bool> eligible() async =>
+                    await scheduleChannel.invokeMethod<bool>(
+                      'historyEligible',
+                    ) ??
+                    false;
+                if (!await eligible()) {
+                  throw const MailFailure('扩大范围需要连接 Wi-Fi、充电，并保持应用前台或设备空闲');
+                }
+                await connection.backfill(
+                  (f) => cache.cursor(_key, f),
+                  (f, v) async =>
+                      await cache.setting(_key, 'history:$f:$v') ??
+                      await cache.setting(_key, 'window:$f:$v'),
+                  (b) => cache.saveBatch(_key, b),
+                  eligible,
+                );
+                if (!await eligible()) {
+                  throw const MailFailure('历史索引已暂停，条件满足时继续');
+                }
+                expanded = true;
+                await cache.saveSetting(_key, 'history_pending', 'no');
+                await cache.saveSetting(_key, 'expanded', 'yes');
+                headers = await cache.headers(_key);
+                notice = '历史索引已更新，可再次扩大范围';
+                return;
+              }
+              await connection.sync(
+                (f) async {
+                  final cur = await cache.cursor(_key, f);
+                  return cur != null &&
+                          await cache.setting(_key, 'window:$f:${cur.$1}') !=
+                              null
+                      ? cur
+                      : null;
+                },
+                (b) async {
+                  control.check();
+                  await cache.saveBatch(_key, b);
+                },
+              );
+              control.check();
+              windowComplete = true;
+              await cache.saveSetting(_key, 'window_complete', 'yes');
+              headers = await cache.headers(_key);
+              readingHeaders = false;
+              notifyListeners();
+              if (await cache.setting(_key, 'alias_override') != 'true') {
+                aliases.addAll(learnAliases(account!.email, _orderedHeaders));
+                await cache.saveSetting(
+                  _key,
+                  'aliases',
+                  jsonEncode(aliases.toList()),
+                );
+              }
+              final candidates = _orderedHeaders
+                  .where(
+                    (h) =>
+                        !h.historical &&
+                        h.isWorkbookCandidate &&
+                        h.from.any(
+                          (a) =>
+                              a.email.toLowerCase() !=
+                              account!.email.toLowerCase(),
+                        ),
+                  )
+                  .toList();
+              final named = candidates.where((h) => h.week != null);
+              for (final h in [
+                ...named,
+                ...candidates.where((h) => h.week == null),
+              ]) {
+                if (latestDate != null &&
+                    (h.received ?? h.date)?.isBefore(latestDate!) == true) {
+                  continue;
+                }
+                control.check();
+                final receipt = 'processed:${h.folder}:${h.validity}:${h.uid}';
+                if (await cache.setting(_key, receipt) == 'yes') continue;
+                try {
+                  if (await _syncWorkbook(connection, h)) {
+                    await cache.saveSetting(_key, receipt, 'yes');
+                    break;
+                  }
+                } on FormatException {
+                  /* An ordinary .xlsx need not be a weekly workbook. */
+                }
+                await cache.saveSetting(_key, receipt, 'yes');
+              }
+              if (catalog.isEmpty) notice = '已检索，确无匹配的周表';
+            }),
+          );
+          control.check();
+          if (!history) {
+            lastRetrieved = DateTime.now().toIso8601String();
+            await cache.saveSetting(_key, 'last_retrieved', lastRetrieved!);
+            await cache.saveSetting(_key, 'unfinished', '0');
+          }
+          notice ??= '检索已完成';
+        } on Exception catch (error) {
+          if (!history) await cache.saveSetting(_key, 'unfinished', '$indexed');
+          final percent = total == 0 ? 0 : (indexed * 100 ~/ total);
+          if (history && error is MailFailure) rethrow;
+          throw MailFailure('已完成 $percent%，可继续（$indexed / $total 封）');
+        } finally {
+          timer.cancel();
+          _syncControl = null;
+          readingHeaders = false;
+        }
+      });
+    });
+  }
+
+  Future<bool> openCandidate(MailHeader h) => run(() async {
+    await _exclusive(
+      _key,
+      () => mail.connected((connection) async {
+        if (!await _syncWorkbook(connection, h, select: true)) {
+          throw const MailFailure('该邮件未找到可读取的周表');
+        }
+      }),
+    );
+  });
 
   Future<void> refreshAfterBackground() async {
     if (busy || !initialized || _cache == null || account == null) return;
@@ -291,11 +576,24 @@ class WeeklySession extends ChangeNotifier {
     }
   }
 
+  Future<bool> openStoredWeek(int week, String? accountKey) async {
+    if (accountKey != _key) return false;
+    if (_cache != null) catalog = await _cache!.catalog(_key);
+    if (!catalog.containsKey(week)) return false;
+    return selectWeek(week);
+  }
+
   Future<bool> selectWeek(int week) => run(() => _selectWeek(week));
 
   Future<void> _selectWeek(int? week) async {
     chosenWeek = week;
-    origin = _originFor(week);
+    final entry = catalog[week];
+    origin = entry == null
+        ? _originFor(week)
+        : (entry['origin'] == null
+              ? null
+              : MailHeader.fromJson(entry['origin']));
+
     writeModes.clear();
     materials = [];
     review = null;
@@ -311,7 +609,9 @@ class WeeklySession extends ChangeNotifier {
     if (week == null) return;
     final cache = _cache!;
     if (!_background) await cache.saveSetting(_key, 'week', '$week');
-    final metadata = await cache.setting(_key, _fileKey);
+    final metadata = entry == null
+        ? await cache.setting(_key, _fileKey)
+        : jsonEncode(entry['files']);
     if (metadata != null) {
       final stored = WeekFiles.fromJson(
         (jsonDecode(metadata) as Map).cast<String, dynamic>(),
@@ -319,6 +619,28 @@ class WeeklySession extends ChangeNotifier {
       if (await File(stored.read).exists() &&
           (stored.write == null || await File(stored.write!).exists())) {
         await _loadWorkbook(stored, week);
+        if (entry == null && !manualNotes.containsKey(week)) {
+          final digest = (await sha256.bind(File(stored.read).openRead()).first)
+              .toString();
+          final stamp = origin?.date ?? await File(stored.read).lastModified();
+          await cache.recordWeek(
+            _key,
+            workbook!.week,
+            digest,
+            {
+              'origin': origin?.toJson(),
+              'files': stored.json,
+              'source':
+                  origin?.from.firstOrNull?.personalName ??
+                  origin?.from.firstOrNull?.email ??
+                  '手动导入',
+              'weekStart': stamp.millisecondsSinceEpoch,
+            },
+            stamp,
+            true,
+          );
+          catalog = await cache.catalog(_key);
+        }
       }
     }
     final replied = await cache.setting(_key, 'replied:$_fileKey');
@@ -373,13 +695,13 @@ class WeeklySession extends ChangeNotifier {
     return roots.firstOrNull ?? newest;
   }
 
-  Future<void> _syncWorkbook(WeeklyMailClient connection) async {
-    final week = chosenWeek;
-    final start = origin;
-    if (week == null || start == null) {
-      notice = '尚未检索到含周表的来信，请核对邮件主题或导入周表';
-      return;
-    }
+  Future<bool> _syncWorkbook(
+    WeeklyMailClient connection,
+    MailHeader start, {
+    bool select = false,
+  }) async {
+    final week = start
+        .week; // Filename disambiguation only. The parser chooses the week.
     final thread = collectThread(start, headers);
     final sender = start.from.firstOrNull?.email.toLowerCase();
     String subject(MailHeader h) => h.subject
@@ -388,23 +710,31 @@ class WeeklySession extends ChangeNotifier {
           '',
         )
         .trim();
-    final candidates = _orderedHeaders
-        .where(
-          (h) =>
-              (thread.contains(h) && (h.week == null || h.week == week)) ||
-              (sender != null &&
-                  h.week == week &&
-                  subject(h) == subject(start) &&
-                  start.date != null &&
-                  h.date != null &&
-                  h.date!.difference(start.date!).inDays.abs() <= 10 &&
-                  h.from.any((a) => a.email.toLowerCase() == sender)),
-        )
-        .take(30);
+    final candidates =
+        [
+              start,
+              ..._orderedHeaders.where(
+                (h) => h.messageId != start.messageId || h.uid != start.uid,
+              ),
+            ]
+            .where(
+              (h) =>
+                  (thread.contains(h) && (h.week == null || h.week == week)) ||
+                  (sender != null &&
+                      h.week == week &&
+                      subject(h) == subject(start) &&
+                      start.date != null &&
+                      h.date != null &&
+                      h.date!.difference(start.date!).inDays.abs() <= 10 &&
+                      h.from.any((a) => a.email.toLowerCase() == sender)),
+            )
+            .take(30);
     File? local;
     File? cloud;
+    MailHeader? localSource, cloudSource;
     String? cloudError;
     for (final header in candidates) {
+      connection.control?.check();
       final memoKey =
           'parts2:${header.folder}:${header.validity}:${header.uid}';
       final memo = await _cache!.setting(_key, memoKey);
@@ -439,7 +769,9 @@ class WeeklySession extends ChangeNotifier {
           final path = _attachmentPath(header, 'local-${choice.part}');
           final target = File(path);
           if (!await target.exists()) {
-            final staging = File('$path.part');
+            final staging = File(
+              '$path.${DateTime.now().microsecondsSinceEpoch}.part',
+            );
             try {
               await connection.downloadAttachment(header, choice, staging);
               await requireWorkbookMagic(staging);
@@ -449,6 +781,7 @@ class WeeklySession extends ChangeNotifier {
             }
           }
           local = target;
+          localSource = header;
         }
       }
       if (checkCloud && cloud == null && cloudError == null) {
@@ -457,8 +790,14 @@ class WeeklySession extends ChangeNotifier {
           final target = File(_attachmentPath(header, 'cloud'));
           try {
             if (await target.exists() ||
-                await CloudWorkbookDownloader().download(ids, week, target)) {
+                await _downloadCloud(
+                  ids,
+                  week ?? 0,
+                  target,
+                  connection.control,
+                )) {
               cloud = target;
+              cloudSource = header;
             }
           } on CloudAttachmentException catch (error) {
             cloudError = error.message;
@@ -470,28 +809,151 @@ class WeeklySession extends ChangeNotifier {
         break;
       }
     }
-    if (cloudError != null) {
-      notice = '$cloudError。请核对最新周表后再回填';
-      if (local != null) {
-        final readonly = WeekFiles(local.path, null, false);
-        await _loadWorkbook(readonly, week);
-        await _cache!.saveSetting(_key, _fileKey, jsonEncode(readonly.json));
-      }
-      return;
-    }
+    connection.control?.check();
     final read = cloud ?? local;
     if (read == null) {
-      notice = '线程中未找到可读取的周表，请手动导入';
-      return;
+      if (cloudError != null) throw CloudAttachmentException(cloudError);
+      return false;
     }
-    final record = WeekFiles(read.path, (local ?? read).path, cloud != null);
-    if (files?.read != record.read ||
-        files?.write != record.write ||
-        workbook == null) {
-      await _loadWorkbook(record, week);
+    final record = WeekFiles(
+      read.path,
+      cloudError != null ? null : (local ?? read).path,
+      cloud != null,
+    );
+    final parsed = await _readInWorker(read.path, aliases.toSet());
+    connection.control?.check();
+    await _recordWorkbook(
+      record,
+      parsed,
+      start,
+      historical: start.historical,
+      sourceHeader: cloudSource ?? localSource,
+      control: connection.control,
+    );
+    if (select && chosenWeek != parsed.week) await _selectWeek(parsed.week);
+    if (cloudError != null) notice = '$cloudError。请核对最新周表后再回填';
+    return true;
+  }
+
+  Future<bool> _downloadCloud(
+    Set<String> ids,
+    int week,
+    File target,
+    SyncControl? control,
+  ) async {
+    control?.check();
+    final downloader = CloudWorkbookDownloader();
+    control?.cancelTransfer = downloader.cancel;
+    try {
+      return await downloader.download(ids, week, target);
+    } finally {
+      control?.cancelTransfer = null;
     }
-    await _cache!.saveSetting(_key, _fileKey, jsonEncode(record.json));
-    if (cloud != null) notice = '本周表来自云附件，已自动拉取';
+  }
+
+  Future<void> _recordWorkbook(
+    WeekFiles record,
+    WeeklyWorkbook parsed,
+    MailHeader? header, {
+    bool historical = false,
+    MailHeader? sourceHeader,
+    SyncControl? control,
+  }) async {
+    final cache = _cache!;
+    final sourceMail = sourceHeader ?? header;
+    final stamp = sourceMail?.received ?? sourceMail?.date ?? DateTime.now();
+    final digest = (await sha256.bind(File(record.read).openRead()).first)
+        .toString();
+    control?.check();
+    final oldLatest = latestDate;
+    final priorFirst = catalog[parsed.week]?['weekStart'] as int?;
+    final sameSeason =
+        priorFirst != null &&
+        stamp
+                .difference(DateTime.fromMillisecondsSinceEpoch(priorFirst))
+                .inDays
+                .abs() <
+            120;
+    final source = sourceMail?.from.firstOrNull;
+    final data = {
+      'origin': header?.toJson(),
+      'files': record.json,
+      'source': source?.personalName ?? source?.email ?? '手动导入',
+      'weekStart': sameSeason ? priorFirst : stamp.millisecondsSinceEpoch,
+    };
+    bool fresh = false;
+    final covered = parsed.coveredWeeks.isEmpty
+        ? [parsed.week]
+        : parsed.coveredWeeks;
+    final key = 'sheet:${parsed.week}:${header?.messageId ?? 'manual'}';
+    final legacy = await cache.setting(_key, key);
+    bool known = false;
+    if (legacy != null && !catalog.containsKey(parsed.week)) {
+      final old = WeekFiles.fromJson(jsonDecode(legacy));
+      if (await File(old.read).exists()) {
+        known =
+            old.read == record.read ||
+            (await sha256.bind(File(old.read).openRead()).first).toString() ==
+                digest;
+      }
+    }
+    final announce =
+        !known &&
+        !historical &&
+        (oldLatest == null || !stamp.isBefore(oldLatest));
+    await cache.transaction(() async {
+      for (final w in covered) {
+        final inserted = await cache.recordWeek(
+          _key,
+          w,
+          digest,
+          data,
+          stamp,
+          historical,
+        );
+        if (w == parsed.week) fresh = inserted;
+      }
+      await cache.saveSetting(_key, key, jsonEncode(record.json));
+      if (fresh && announce) {
+        final replied =
+            jsonDecode(await cache.setting(_key, 'replied:$key') ?? '[]')
+                as List;
+        await cache.saveSetting(
+          _key,
+          'arrival:${parsed.week}:$digest',
+          jsonEncode({
+            'week': parsed.week,
+            'total': parsed.rows.length,
+            'pending': parsed.rows
+                .where((r) => !replied.contains(r.number))
+                .length,
+            'account': _key,
+            'digest': digest,
+          }),
+        );
+      }
+    });
+    catalog = await cache.catalog(_key);
+    if (!historical && (oldLatest == null || !stamp.isBefore(oldLatest)) ||
+        chosenWeek == null) {
+      await _selectWeek(parsed.week);
+    }
+    await _deliverArrivals();
+  }
+
+  Future<void> _deliverArrivals() async {
+    final cache = _cache!;
+    final queued = await cache.settingsWithPrefix(_key, 'arrival:');
+    for (final item in queued.entries) {
+      try {
+        await alerts.invokeMethod('arrival', jsonDecode(item.value));
+        await cache.deleteSetting(_key, item.key);
+      } on MissingPluginException {
+        return;
+      } on PlatformException {
+        return;
+      }
+    }
   }
 
   Stream<File> _cachedAttachments() async* {
@@ -527,6 +989,10 @@ class WeeklySession extends ChangeNotifier {
       files = null;
       review = null;
     }
+    await _cache!.customStatement(
+      "DELETE FROM account_setting WHERE account=? AND name LIKE 'processed:%'",
+      [_key],
+    );
     await _refreshCacheSize();
     notice = '已清理下载的附件，可重新同步';
   });
@@ -548,10 +1014,7 @@ class WeeklySession extends ChangeNotifier {
     final newPath =
         '${_directory!.path}/import-${DateTime.now().microsecondsSinceEpoch}.xlsx';
     await source.copy(newPath);
-    await _selectWeek(parsed.week);
-    workbook = parsed;
-    files = WeekFiles(newPath, newPath, false);
-    await _cache!.saveSetting(_key, _fileKey, jsonEncode(files!.json));
+    await _recordWorkbook(WeekFiles(newPath, newPath, false), parsed, null);
   });
 
   Future<void> _loadWorkbook(WeekFiles record, int week) async {
@@ -626,45 +1089,48 @@ class WeeklySession extends ChangeNotifier {
     String? warning;
     try {
       if (pending.isNotEmpty) {
-        await mail.connected((connection) async {
-          for (final (i, header) in pending.indexed) {
-            notice = '正在检索正文和附件（${i + 1}/${pending.length}）';
-            notifyListeners();
-            final content = await connection.content(header);
-            final text = content.text.trim().isNotEmpty
-                ? content.text
-                : _plainHtml(content.html);
-            final excerpts = <String, List<(String, Set<String>)>>{};
-            var complete = true;
-            for (final a in content.attachments.where(
-              (a) =>
-                  a.size <= 8 * 1024 * 1024 &&
-                  materialExtensions.contains(materialExtension(a.name)),
-            )) {
-              final temporary = await Directory.systemTemp.createTemp(
-                'weekly-material-',
-              );
-              try {
-                final path = '${temporary.path}/data';
-                await connection.downloadAttachment(header, a, File(path));
-                final extracted = await _extractInWorker(path, a.name);
-                excerpts[a.name] = _sentences(extracted);
-              } on Exception {
-                complete = false;
-                warning = '部分附件暂时无法读取，已显示可检索的素材';
-              } finally {
-                await temporary.delete(recursive: true);
+        await _exclusive(
+          _key,
+          () => mail.connected((connection) async {
+            for (final (i, header) in pending.indexed) {
+              notice = '正在检索正文和附件（${i + 1}/${pending.length}）';
+              notifyListeners();
+              final content = await connection.content(header);
+              final text = content.text.trim().isNotEmpty
+                  ? content.text
+                  : _plainHtml(content.html);
+              final excerpts = <String, List<(String, Set<String>)>>{};
+              var complete = true;
+              for (final a in content.attachments.where(
+                (a) =>
+                    a.size <= 8 * 1024 * 1024 &&
+                    materialExtensions.contains(materialExtension(a.name)),
+              )) {
+                final temporary = await Directory.systemTemp.createTemp(
+                  'weekly-material-',
+                );
+                try {
+                  final path = '${temporary.path}/data';
+                  await connection.downloadAttachment(header, a, File(path));
+                  final extracted = await _extractInWorker(path, a.name);
+                  excerpts[a.name] = _sentences(extracted);
+                } on Exception {
+                  complete = false;
+                  warning = '部分附件暂时无法读取，已显示可检索的素材';
+                } finally {
+                  await temporary.delete(recursive: true);
+                }
               }
+              await cache.indexMaterial(
+                _key,
+                header,
+                _sentences(text),
+                attachments: excerpts,
+                complete: complete,
+              );
             }
-            await cache.indexMaterial(
-              _key,
-              header,
-              _sentences(text),
-              attachments: excerpts,
-              complete: complete,
-            );
-          }
-        });
+          }),
+        );
       }
     } on MailFailure {
       warning = '邮箱暂时无法读取，已检索本机缓存';
@@ -748,12 +1214,14 @@ class WeeklySession extends ChangeNotifier {
     File output;
     String? note;
     {
+      var targetSheet = workbook!.sheetPath;
       final useCloud = files!.cloud && source != files!.read;
       final data = changes.toList();
       if (useCloud) {
         final myAliases = aliases.toSet();
         final week = workbook!.week;
         final local = await _readInWorker(source, myAliases, week);
+        targetSheet = local.sheetPath;
         final byNumber = {for (final row in local.rows) row.number: row};
         for (var i = 0; i < data.length; i++) {
           final change = data[i];
@@ -778,7 +1246,7 @@ class WeeklySession extends ChangeNotifier {
       }
       final outputPath =
           '${_directory!.path}/第${workbook!.week}周早会任务落实进度-${DateTime.now().microsecondsSinceEpoch}.xlsx';
-      await _writeInWorker(source, outputPath, data);
+      await _writeInWorker(source, outputPath, data, targetSheet);
       output = File(outputPath);
     }
     final base = files?.read;
@@ -831,7 +1299,7 @@ class WeeklySession extends ChangeNotifier {
     await _cache!.saveSetting(_key, 'groups', jsonEncode(knownGroups));
   }
 
-  Future<bool> send() => run(() async {
+  Future<bool> send({bool bodyOnly = false}) => run(() async {
     final draft = review;
     final recipientPlan = draft?.recipients;
     if (draft == null ||
@@ -844,12 +1312,23 @@ class WeeklySession extends ChangeNotifier {
     if (draft.output == null || !await draft.output!.exists()) {
       throw const MailFailure('请重新生成回填表格');
     }
+    if (bodyOnly &&
+        ![
+          draft.output!,
+          ...extraFiles,
+        ].any((f) => f.lengthSync() > 50 * 1024 * 1024)) {
+      throw const MailFailure('仅大附件支持只发正文');
+    }
     final oldResult = await cache.sendOutcome(_key, draft.id);
     if (oldResult == 'sent') {
       notice = '这份周表已经发送';
       return;
     }
     if (oldResult == 'pending') throw const MailFailure('上次发送结果未知，请先在邮箱内核对');
+    if (!await cache.claimSend(_key, draft.id)) {
+      throw const MailFailure('这份周表已发送或正在发送');
+    }
+    var deliveryStarted = false;
     final mime = File('${_directory!.path}/${draft.id}.eml');
     try {
       final cc = recipientPlan.cc
@@ -871,15 +1350,22 @@ class WeeklySession extends ChangeNotifier {
         origin: draft.origin!,
         to: recipientPlan.to,
         cc: cc,
-        body: workbookCoverNote,
+        body: bodyOnly ? draft.answer : workbookCoverNote,
         trackingId: draft.id,
-        attachment: draft.output!,
-        extras: extraFiles,
+        attachment: bodyOnly ? null : draft.output!,
+        extras: bodyOnly ? [] : extraFiles,
       );
-      await cache.saveSendOutcome(_key, draft.id, 'pending');
+      deliveryStarted = true;
       final outgoing = OutgoingMail(account!, _password!);
       try {
-        await outgoing.send(mime, [recipientPlan.to, ...cc]);
+        await outgoing.send(
+          mime,
+          [recipientPlan.to, ...cc],
+          onProgress: (value) {
+            uploadFraction = value;
+            notifyListeners();
+          },
+        );
       } on DeliveryFailure catch (error) {
         if (!error.uncertain) await cache.releaseSend(_key, draft.id);
         rethrow;
@@ -897,9 +1383,16 @@ class WeeklySession extends ChangeNotifier {
           jsonEncode(repliedRows.toList()),
         );
       }
-      final copied = await outgoing.appendSent(mime, mail);
+      bool copied = false;
+      try {
+        copied = await _exclusive(_key, () => outgoing.appendSent(mime, mail));
+      } on MailFailure {
+        copied = false;
+      }
       notice = copied ? '邮件已发送，已保存副本到「已发送」' : '邮件已发送，服务器未确认「已发送」副本';
     } finally {
+      uploadFraction = null;
+      if (!deliveryStarted) await cache.releaseSend(_key, draft.id);
       if (await mime.exists()) await mime.delete();
     }
   });
@@ -927,7 +1420,8 @@ Future<void> _writeInWorker(
   String source,
   String output,
   List<RowChange> changes,
-) => Isolate.run(() => writePatchedWorkbook(source, output, changes));
+  String sheet,
+) => Isolate.run(() => writePatchedWorkbook(source, output, changes, sheet));
 Future<String> _extractInWorker(String path, String name) =>
     Isolate.run(() => extractMaterialText(path, name));
 

@@ -10,13 +10,47 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private var arrivalChannel: MethodChannel? = null
+    private var resumed = false
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        Arrivals.flush(this,this)
+    }
+    override fun onPause() { resumed = false; super.onPause() }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if(intent.action == Arrivals.OPEN) arrivalChannel?.invokeMethod("open", null)
+    }
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode == Arrivals.PERMISSION) {Arrivals.requesting=false;Arrivals.flush(this,null)}
+    }
     private var pendingExport: Pair<File, MethodChannel.Result>? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        arrivalChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, Arrivals.CHANNEL).also { channel ->
+            channel.setMethodCallHandler { call,result ->
+                when(call.method) {
+                    "takeOpen" -> {
+                        val week=if(intent.action == Arrivals.OPEN) intent.getIntExtra("week",0) else 0
+                        val account=intent.getStringExtra("account")
+                        intent.action=null
+                        result.success(if(week in 1..53) mapOf("week" to week,"account" to account) else null)
+                    }
+                    "arrival" -> { Arrivals.receive(this,if(resumed) this else null,call); result.success(null) }
+                    "settings" -> { Arrivals.settings(this);result.success(null) }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MailJob.CHANNEL)
             .setMethodCallHandler { call, result ->
-                if (call.method != "set") result.notImplemented()
+                if (call.method == "historyEligible") result.success(MailJob.historyEligible(this,resumed))
+                else if(call.method == "queueHistory") result.success(MailJob.queueHistory(this))
+                else if (call.method != "set") result.notImplemented()
                 else if (MailJob.configure(this, call.arguments as Int)) result.success(null)
                 else result.error("schedule_failed", "系统未能安排自动检索", null)
             }

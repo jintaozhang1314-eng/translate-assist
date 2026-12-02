@@ -25,7 +25,7 @@ class CloudWorkbookDownloader {
     : _dio = Dio(
         BaseOptions(
           connectTimeout: const Duration(seconds: 20),
-          receiveTimeout: const Duration(minutes: 10),
+          receiveTimeout: const Duration(seconds: 30),
           followRedirects: false,
           validateStatus: (_) => true,
           responseType: ResponseType.stream,
@@ -33,6 +33,7 @@ class CloudWorkbookDownloader {
       );
 
   final Dio _dio;
+  void cancel() => _dio.close(force: true);
 
   Future<bool> download(Set<String> identities, int week, File target) async {
     final partial = File('${target.path}.part');
